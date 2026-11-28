@@ -1,4 +1,4 @@
-# hermes-flow
+# codesigliere
 
 Hermes Agent tooling for running GitHub roadmaps of the owner's projects.
 
