@@ -28,9 +28,9 @@ Format: step | Status | what | CE tools | GitHub tools | result.
    GH: gh issue view --json ...; gh issue edit --body at the end; requirements doc in repo linked by Source:; refined Estimate + estimate-history row; brainstorm comment with marker.
    Done when nothing is pending: issue body is an unambiguous spec.
 
-5. Questions for the owner | Needs decision | decisions, accounts, tokens, hardware; independent questions = separate issues
+5. Questions for the owner | Needs decision | decisions, accounts, tokens, hardware; independent questions = separate issues, except a running step's own questions, which stay on its issue (SKILL.md Human-in-the-loop)
    CE: ce-pov backs the recommendation; ce-prototype shows a variant
-   GH: ## Decision (options + recommendation); Status Needs decision (owner's queue on Board); owner answers in his own comment -> write ## Decided (what, why, date, link to the owner's comment); gh issue edit body accordingly; Next step = Brainstorm
+   GH: ## Decision (options + recommendation); Status Needs decision (owner's queue on Board); owner answers in his own comment or a relayed answer (SKILL.md, What counts as the owner's decision) -> write ## Decided (what, why, date, link to that comment); gh issue edit body accordingly; Next step = Brainstorm when it was Decide, else unchanged (the parked step resumes)
    Then back to brainstorm. Outside ideas wait here for the owner's approval (-> Backlog) or closing.
 
 6. GATE before Ready | Needs decision/Backlog -> Ready | not brainstormed + not ce-doc-review'd stays Backlog even with Decision done
@@ -84,7 +84,7 @@ Format: step | Status | what | CE tools | GitHub tools | result.
 ## Loops back
 - Review / CI -> In progress: findings or red CI send the item back; gates repeat.
 - Gate -> Needs decision: owner-level findings are not decided in code; issue gets ## Decision and waits.
-- Discovered work -> Backlog: new issue, possibly straight to Needs decision.
+- Discovered work -> Backlog: new issue; triage routes it (owner questions via Decide).
 - Any step -> Reject proposed: pointless idea, duplicate, or not actually a bug; the owner closes it as "not planned" or moves it back.
 
 ## Possible extensions (researched, NOT in the flow, untested)
