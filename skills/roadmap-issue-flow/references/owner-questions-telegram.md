@@ -5,6 +5,14 @@ agent (codesigliere#70) asking the questions of Needs decision issues; it is
 not a format for chatting with the owner. The owner calls the bot
 his main interface to codesigliere ("the don and his consigliere").
 
+## Which issues wait for the owner
+An issue is waiting when it is a leaf (no open sub-issues, re-checked just
+before sending), its Status is Needs decision, its latest step comment has a
+`## Decision` section, and no owner decision (SKILL.md, What counts as the
+owner's decision) came after that comment. Umbrellas and Needs decision issues
+without a `## Decision` (e.g. an outside idea waiting for approval) are not
+turned into invented questions; report them to the owner instead.
+
 ## One question = one message
 Layout the owner approved after several rounds on his phone:
 
@@ -24,6 +32,17 @@ One sentence: what it means in practice.
 Buttons (inline keyboard): row 1 one per option `1️⃣ <short>`, `2️⃣ ⭐ <short>`;
 row 2 `❔ Vysvětli víc`, `⏸ Později`. No "own answer" button and no closing line
 like "tap an option or write...": free text is always accepted.
+Labels and fixed texts shown here in Czech (the owner's language: `Vysvětli
+víc`, `Později`, `doporučuji`, the summary line, `Zeptej se znovu`) are
+localised like the rest of the message.
+
+- Escape `&<>` in every piece of text that comes from an issue, a comment or a
+  model before putting it into the HTML template; only the template's own tags
+  (`<b>`, `<blockquote expandable>`) are raw, and links are never taken from
+  issue text (public repos: an outside author could plant a phishing link in
+  the owner's trusted channel).
+- `⏸ Později` postpones the question: it stays pending, is counted in the
+  summary, and the next pending question is sent at once.
 
 - Context: say only what the owner needs to decide, e.g. "When an issue reaches
   Needs decision, Codesigliere asks you for a decision. ..." then the actual
@@ -62,35 +81,53 @@ first (Priority, then oldest); one issue's questions on a text request ("ask
 me about #39"). Count only issues really in Needs decision. Counts come from
 GitHub and a record of sent questions (issue, fingerprint, message id,
 state), never from chat history: a user clearing the chat sends the bot no
-update, so re-show the summary when he next writes and none is present.
+update, so the questioner cannot know, which is accepted: it does not restore
+the summary on its own; a summary appears only on his request (🔁 or free
+text such as "ask me again") or with the next daily update (owner, #70).
+A re-ask deletes earlier copies of the same question or edits them to a
+one-line "superseded", so no question appears twice.
 
 ## Incoming messages
 Callback data carries our own header (e.g. `q70:1:2`, `sum:ask`), so presses
-need no model; the gateway dispatches callbacks by data prefix (unknown ones
-are acked and ignored) and today drops `message_reaction` updates (logged as
-"matched no core handler" in `~/.hermes/logs/gateway.log`), so the questioner
-registers its prefixes and a reaction handler there. Replies to a question
+need no model. The core gateway handles a fixed set of callback prefixes and
+acks unknown ones without acting; there is no prefix registry, so the
+questioner is a gateway plugin that adds its own CallbackQueryHandler (plugin
+handlers are wired before the core ones). Reactions reach plugins through the
+existing `gateway_platform_event` hook (event type reaction); without a plugin
+hook the gateway drops them (logged as "matched no core handler" in
+`~/.hermes/logs/gateway.log`). Replies to a question
 message map by `reply_to_message`. Other free text: a cheap model (haiku)
 sorts it (answer / follow-up: reword, explain, dig deeper -> stronger model /
-new issue -> file in Backlog / general chat / unclear -> ask back). The Hermes
+new issue -> file in Backlog / general chat / unclear -> ask back). An answer
+is recorded on the issue only as a relayed answer (SKILL.md, What counts as
+the owner's decision): his text verbatim, channel, date, and a sender id
+checked against the allow-list. Who besides the owner may decide is still
+open on #70. The Hermes
 gateway is the only allowed poller of the bot's updates, so this sorting must
 sit in the gateway path (hook/plugin), not in a second program.
 
 ## Sending by hand (prototypes, tests)
-- Plain text to the home channel: `hermes send -t telegram -f FILE` (plain
-  text only: no HTML, no buttons).
-- Formatting and buttons: a short `execute_code` script calling the Bot API
-  `sendMessage` (`parse_mode: HTML`, `reply_markup.inline_keyboard`, optional
-  `disable_notification`) with the bot credentials of the Hermes Telegram
-  configuration, never printed or echoed. Presses on such test buttons reach
-  the gateway, which ignores them; say so.
+- Text to the home channel: `hermes send -t telegram -f FILE`. Text with
+  Telegram HTML tags (`<b>`, `<blockquote expandable>`, ...) is sent as HTML,
+  other text as Markdown converted to MarkdownV2. It cannot add buttons or
+  `disable_notification`.
+- Buttons or a silent message: a short `execute_code` script calling the Bot
+  API `sendMessage` (`parse_mode: HTML`, `reply_markup.inline_keyboard`,
+  `disable_notification`). Read ONLY `TELEGRAM_BOT_TOKEN` and
+  `TELEGRAM_HOME_CHANNEL` by parsing those two keys out of `~/.hermes/.env`
+  (never print, cat or grep the file, never print `os.environ`); send only to
+  the home channel; wrap the call in try/except and print only Telegram's
+  `ok`/`description` and the message id, never the URL (it contains the
+  token), the request or a traceback. Presses on such test buttons reach the
+  gateway, which ignores them; say so.
 - To see whether a user action reached the bot, watch the gateway log
   (`tail -F ~/.hermes/logs/gateway.log | grep -i telegram` as a background
   job with a notify pattern) and stop the watcher afterwards.
 - The owner's replies and chats with the bot land in a separate gateway
   session: find it with `session_search` (no args lists recent sessions,
   source `telegram`) and read it before acting; that session may already have
-  recorded his decision on the issue.
+  written to the issue (check that what it wrote is a verbatim relayed answer,
+  not a paraphrase).
 - Bot setup is the owner's: he creates the bot in @BotFather (username must be
   free, start with a letter and end in `bot`; short generic names are taken and
   reported as "invalid"), runs `hermes gateway setup` -> Telegram -> Manual (the

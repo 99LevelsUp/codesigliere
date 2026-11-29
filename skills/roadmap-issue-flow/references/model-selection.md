@@ -47,7 +47,10 @@ The output is a document, not a choice, so agreement with opus does not apply.
   low, medium, high, xhigh, max; "ultra" = max).
 - Run the step the way the future agent will: same read-only sandbox, a context
   file for the issue (body, comments with agent records labelled as model
-  output, related issues, recent commits), the repo mirror and the framework's
+  output, related issues, recent commits, and the GitHub facts a brainstorm may
+  claim: project field values, milestones with due dates, issue type, labels,
+  the open related issues' fields; the sandbox has no network, so tell the
+  model to mark any claim about data outside the context as unverified), the repo mirror and the framework's
   skill directory via `--add-dir`, an example record of the step as the format,
   no dialogue (analyse alone, return ALL owner questions at once), and a
   `--json-schema` with the record, the questions (options + recommendation),
