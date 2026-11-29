@@ -38,3 +38,70 @@ The owner decides from the measured table; do not assume a bigger model is neede
    already reads the issue: near-zero extra cost.
 7. Verify nothing changed on GitHub during the test before comparing labels;
    another session may have changed labels concurrently.
+
+## Open-ended steps (brainstorm, planning, ideation)
+The output is a document, not a choice, so agreement with opus does not apply.
+- Measure on the NEXT real issue of the step (the work has to be done anyway),
+  one issue, every candidate config once: the owner asked for opus
+  high/xhigh/max and sonnet medium/high/xhigh/max (`claude --effort` accepts
+  low, medium, high, xhigh, max; "ultra" = max).
+- Run the step the way the future agent will: same read-only sandbox, a context
+  file for the issue (body, comments with agent records labelled as model
+  output, related issues, recent commits), the repo mirror and the framework's
+  skill directory via `--add-dir`, an example record of the step as the format,
+  no dialogue (analyse alone, return ALL owner questions at once), and a
+  `--json-schema` with the record, the questions (options + recommendation),
+  the estimate and whether the owner is needed.
+- Score: cost, time, turns; the same report-only ce-doc-review reviewer on every
+  record (count and severity of findings, especially wrong claims about the
+  code); the owner's blind rating (records shown under letters, configs revealed
+  after). Blind it in code: shuffle with a fixed seed, write `blind/A.md`...,
+  keep the mapping in a separate file, and run one reviewer per letter in
+  parallel (`delegate_task`), each told to read only its own file and the
+  context, never the outputs directory. The winning record becomes the issue's
+  real step record; if it still has owner questions, the issue goes to Needs
+  decision with them (SKILL.md, Human-in-the-loop).
+- First result for brainstorm (one issue, so a direction, not a rule): wrong
+  claims about the code fell with EFFORT more than with the model (medium 4,
+  high 1-2, xhigh/max 0 for both sonnet and opus); opus max scored best;
+  sonnet xhigh was the cheapest config without wrong claims. Every record had
+  findings, so the doc review stays a gate whatever the config.
+
+## Short owner-facing texts (questions, notifications)
+For wording a message from facts already gathered, give the model the facts
+inline and no tools (`claude -p "$P" --model M --effort E --tools ""
+--max-turns 3 --output-format json`), one run per haiku/sonnet x
+low/medium/high (cents in total, seconds each). State the audience rules in
+the prompt (language, tykání, phone length, no Markdown tables, no invented
+facts) so every config gets the same brief; rerun any config that ran before
+a prompt fix. Let the owner judge on the real channel: send every variant
+under a shuffled letter (mapping saved separately) and reveal the configs
+after his pick.
+Result for composing owner questions: all three sonnet efforts good, all three
+haiku efforts rejected; sonnet low and medium cost the same (the cost is
+mostly the ~4.5k input tokens of context; medium did not think more on a
+simple text), so the owner took sonnet medium. When efforts tie on price,
+show the token split (`usage`) and offer the higher one.
+
+## Statistics: choosing model and effort from the issue (owner's rule)
+The model and effort of every step are to be chosen from the issue, tested over
+time, by TWO separate formulas:
+1. Rating formula: issue -> one rating value (the Estimate is the first input).
+2. Selection formula: rating -> model + effort per step.
+Read errors accordingly: two issues with the same rating that need different
+configs = a rating error; a chosen config that fails (failed step, many review
+findings, wrong claims) or is overkill (a cheaper one was as good) = a selection
+error. Record every measured or production run as one JSON line in
+`~/.hermes/data/<tool-repo>/model-stats.jsonl`: date, project, issue, step,
+triage estimate (and later the rating inputs and value), model, effort, cost,
+duration, turns, returned estimate, question count, and the review result
+(wrong claims, P1/P2/P3, question quality, usefulness, reviewer). Comparison
+runs are what tell the two error kinds apart, so keep doing them on new
+estimate ranges.
+- Quota: `claude -p` runs on the owner's claude.ai subscription, shared with the
+  triage cron and his own Claude Code sessions. Several opus xhigh/max runs in
+  parallel exhaust the 5-hour limit (the run then "succeeds" with `is_error` and
+  a result like "You've hit your 5-hour limit"). Tell the owner the expected
+  load first, run heavy configs one at a time, stop the loop when a result
+  contains "hit your", and rerun only the failed configs after the reset.
+  Check `is_error` and `structured_output`, not just `subtype == success`.
