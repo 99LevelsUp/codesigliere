@@ -1,6 +1,8 @@
-# Asking the owner over Telegram
+# Questioner's messages over Telegram
 
-Depth for SKILL.md "Presenting questions to the owner". The owner calls the bot
+Depth for SKILL.md "Questioner's messages". Applies only to the questioner
+agent (codesigliere#70) asking the questions of Needs decision issues; it is
+not a format for chatting with the owner. The owner calls the bot
 his main interface to codesigliere ("the don and his consigliere").
 
 ## One question = one message
