@@ -131,14 +131,17 @@ Debug -> ce-debug). For ce-brainstorm in Hermes:
    function does, what GitHub data offers - e.g. milestones have no order or due
    dates), read that code path or query the API: unverified claims of this kind
    were the review's main findings.
-4. Present the scoping synthesis (problem, what we build, call-outs) in Czech and
-   wait for his reaction; write nothing to the issue before it.
-5. Document review BEFORE anything is posted (the owner's order): write the
+4. Write the scoping synthesis (problem, what we build, call-outs) on the issue
+   as a step comment, set Status Needs decision and wait for the owner's
+   reaction; another agent brings it to him (which one is open, codesigliere#73;
+   until then tell him in chat which issue waits). Do not present it in chat.
+5. Document review BEFORE the brainstorm record is posted (the owner's order): write the
    result (spec, decisions marked owner-chosen vs agent inference, left out,
    success criteria, new estimate, open questions) in English to a scratch file,
-   run ce-doc-review on it in a report-only subagent, bring the owner the findings
-   split into "I fix these" and "you decide these" (plain-language consequence +
-   recommendation each), apply his decisions, then a second review pass that marks
+   run ce-doc-review on it in a report-only subagent, post the findings on the
+   issue split into "I fix these" and "you decide these" (plain-language
+   consequence + recommendation each), Status Needs decision, delivered to the
+   owner as in step 4, apply his decisions, then a second review pass that marks
    every prior finding fixed / not fixed / no longer applicable. Only then post:
    the `brainstorm` comment (Summary, Problem frame, numbered Requirements, Key
    decisions with `session-settled: user-directed|user-approved` vs agent
