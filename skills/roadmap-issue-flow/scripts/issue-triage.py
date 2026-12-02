@@ -1044,9 +1044,13 @@ def bullets(items, empty="none"):
     return "\n".join(f"- {x}" for x in items) if items else f"- {empty}"
 
 
+def cand_head(c):
+    """The script-built start of a line about candidate c: its reference, state, outside marker and title."""
+    return f"{ref(c['key'])} ({c['state']}{', outside author' if c['outside'] else ''}) {neutralise(c['title'], 120)}"
+
+
 def related_lines(picks, already):
-    lines = [f"{ref(c['key'])} ({c['state']}{', outside author' if c['outside'] else ''}) "
-             f"{neutralise(c['title'], 120)}: {neutralise(reason, 400)}" for c, reason in picks]
+    lines = [f"{cand_head(c)}: {neutralise(reason, 400)}" for c, reason in picks]
     return lines + [f"{ref(k)} (linked earlier)" for k in sorted(already)]
 
 
@@ -1798,6 +1802,14 @@ def flagged_pairs(check, key):
     return [first, *(p for p in pairs if p is not first)] if first else []
 
 
+def confirmed_split(check, key):
+    """The confirmed pairs of the issue behind key as (flagged: those that flag it, see flagged_pairs; theirs: those
+    whose other issue it is the original of and whose record can take the flag; reported: those only reported)."""
+    theirs = [p for p in confirmed(check) if not p["only_reported"] and p["original"]["key"] == key
+              and flaggable(p["their_record"])]
+    return flagged_pairs(check, key), theirs, [p for p in confirmed(check) if p["only_reported"]]
+
+
 def sides(p, key):
     """(the side of pair p behind key, the other side)."""
     return (p["original"], p["duplicate"]) if p["original"]["key"] == key else (p["duplicate"], p["original"])
@@ -1814,9 +1826,7 @@ def dup_line(p, key):
     line, whether the verdict rested on outside text, and the judge's reason and additions where may_hold allows. The
     judge's words are neutralised to one paragraph, so they never start a line of the block."""
     other, v = sides(p, key)[1], p["verdict"]
-    c = other["cand"]
-    line = (f"- {ref(c['key'])} ({c['state']}{', outside author' if c['outside'] else ''}) "
-            f"{neutralise(c['title'], 120)}; verdict on outside text: {'yes' if p['outside'] else 'no'}")
+    line = f"- {cand_head(other['cand'])}; verdict on outside text: {'yes' if p['outside'] else 'no'}"
     if may_hold(p, key):
         who = "" if p["duplicate"]["key"] == key else ref(p["duplicate"]["key"]) + " "
         line += f"; reason: {v['reason'].rstrip('. ')}; {who}adds: {'; '.join(v['additions']) or 'nothing'}"
@@ -1857,6 +1867,25 @@ def flaggable(body):
                 and not any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in dup_groups(body)))
 
 
+def with_dup_block(body, groups):
+    """A triage record with groups as its duplicate-check block: in place of the block it has, or a new block before
+    its summary when it has none."""
+    block = render_groups(groups)
+    if dup_groups(body):
+        return DUP_SECTION_RE.sub(lambda m: m.group(1) + block + m.group(3), body, count=1)
+    return body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1)
+
+
+def with_related_lines(body, lines):
+    """A triage record with the script-built related lines ({key: line}) merged into its related section, each in
+    place of the key's earlier line. The link list is not read here, so no line is dropped."""
+    m = RELATED_SECTION_RE.search(body)
+    if not m:
+        return body
+    return body[:m.start(2)] + merge_related(m.group(2), list(lines.values()), set(lines), False, (), lines) + \
+        body[m.end(2):]
+
+
 def flag_in_record(pairs, run):
     """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen
     one) in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says
@@ -1871,22 +1900,15 @@ def flag_in_record(pairs, run):
     if not (s["open"] and not s["subs_total"] and s["item"] and found and flaggable(found[1])):
         log(f"{key}: a probable duplicate left alone: its record cannot take the flag")
         return None
-    body, groups = found[1], dup_groups(found[1])
-    block = render_groups(flag_groups(pairs, key) + groups)
-    body = (DUP_SECTION_RE.sub(lambda m: m.group(1) + block + m.group(3), body, count=1) if groups else
-            body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1))
+    body = with_dup_block(found[1], flag_groups(pairs, key) + dup_groups(found[1]))
     row = NEXT_ROW_RE.search(body)
     body = body[:row.start()] + f"| Next step | **Reject** | {cell(reject_reason(pairs[0]['original']['key']))} |" + \
         body[row.end():]
     alternative = f"- **{row.group(1)} (the step before the flag; {ALTERNATIVE_NOTE})**: {row.group(2)}"
     body = ALTERNATIVES_RE.sub(lambda m: m.group(1) + alternative + (
         "" if m.group(2) == bullets([]) else "\n" + m.group(2)) + m.group(3), body, count=1)
-    lines = {p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs}
-    m = RELATED_SECTION_RE.search(body)
-    if m:              # the link list is not read here, so no line is dropped
-        body = body[:m.start(2)] + merge_related(m.group(2), list(lines.values()), set(lines), False, (), lines) + \
-            body[m.end(2):]
-    body = finish_body([body])
+    body = finish_body([with_related_lines(body, {
+        p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs})])
     changes = []
     link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
                  run, changes)
@@ -1965,8 +1987,7 @@ def observe_flags(run):
                     rejected[1][:0] = lines
                 else:
                     kept.insert(0, [DUP_REJECTED, lines])
-                body = finish_body([DUP_SECTION_RE.sub(lambda m: m.group(1) + render_groups(kept) + m.group(3),
-                                                       found[1], count=1)])
+                body = finish_body([with_dup_block(found[1], kept)])
                 numbers = marked_numbers(comments)
                 marked = [k for k in keys if int(k.partition("#")[2]) in numbers]
                 if run.dry:
@@ -2019,12 +2040,7 @@ def apply_full(issue, r, cands, run, rec):
     earlier = earlier_related(found) or ""     # a re-triage keeps the earlier lines
     check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else None
     key = issue["key"]
-    flagged = flagged_pairs(check, key) if check else []
-    # the other issue of a pair is flagged in its existing record after this issue's writes; one without such a
-    # record is left to its own triage, unlinked (39-R12)
-    theirs = [p for p in confirmed(check) if not p["only_reported"] and p["original"]["key"] == key
-              and flaggable(p["their_record"])] if check else []
-    reported = [p for p in confirmed(check) if p["only_reported"]] if check else []
+    flagged, theirs, reported = confirmed_split(check, key) if check else ([], [], [])
     links = {}                     # the pairs' forced links: key -> (candidate, script-built reason)
     for pairs, reason in ((flagged, DUP_RELATED), (theirs, DUP_ORIGINAL_OF), (reported, DUP_REPORTED_RELATED)):
         for p in pairs:
@@ -2137,22 +2153,15 @@ def report_in_record(issue, pairs, run):
     if not (found and "\n\n### Summary\n\n" in found[1]):
         log(f"{key}: probable duplicates only reported, without a record to hold them")
         return changes
-    body, groups = found[1], dup_groups(found[1])
-    had_block, lines = bool(groups), [dup_line(p, key) for p in pairs]
+    groups, lines = dup_groups(found[1]), [dup_line(p, key) for p in pairs]
     group = next((g for g in groups if g[0] == DUP_REPORTED), None)
     if group:
         group[1].extend(lines)
     else:              # after the flag, before the rejected pairs and the notes, as dup_block orders them
         groups.insert(sum(g[0] in (DUP_FLAGGED, DUP_ALSO) for g in groups), [DUP_REPORTED, lines])
-    block = render_groups(groups)
-    body = (DUP_SECTION_RE.sub(lambda m: m.group(1) + block + m.group(3), body, count=1) if had_block else
-            body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1))
-    related = {k: related_lines([(c, DUP_REPORTED_RELATED)], ())[0] for k, c in others.items()}
-    m = RELATED_SECTION_RE.search(body)
-    if m:              # the link list is not read here, so no line is dropped
-        body = body[:m.start(2)] + merge_related(m.group(2), list(related.values()), set(related), False, (),
-                                                 related) + body[m.end(2):]
-    body = finish_body([body])
+    body = with_dup_block(found[1], groups)
+    body = finish_body([with_related_lines(body, {
+        k: related_lines([(c, DUP_REPORTED_RELATED)], ())[0] for k, c in others.items()})])
     if run.dry:
         save_dry(issue, body)
         return changes
@@ -2182,10 +2191,7 @@ def check_only(issue, cands, complete, run):
     check = duplicate_check(issue, cands, run, found and found[1], rewrite=False, whole=True)
     if not complete:
         check.fail("the candidate search was incomplete")
-    flagged = flagged_pairs(check, key)
-    theirs = [p for p in confirmed(check) if not p["only_reported"] and p["original"]["key"] == key
-              and flaggable(p["their_record"])]
-    reported = [p for p in confirmed(check) if p["only_reported"]]
+    flagged, theirs, reported = confirmed_split(check, key)
     if flagged:
         line = flag_in_record(flagged, run)
         run.report.append(line or f"{key} [duplicate] {plain(issue['title'])}: probable duplicate of "
