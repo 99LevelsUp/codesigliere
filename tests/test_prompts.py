@@ -31,6 +31,20 @@ def fake_batch(mode):
              "context": f"{mode}-a-1.md"}]
 
 
+def fake_pairs():
+    """One trusted pair, the shape the duplicate check hands to the judge's builder."""
+    def side(n):
+        return {"key": t.issue_key("a", n), "number": n, "title": "t", "text": "x", "outside": False,
+                "analysed": False}
+    return [{"id": 1, "original": side(1), "duplicate": side(2), "only_reported": False, "outside": False,
+             "words": ["w"], "verdict": None}]
+
+
+def arguments(name, mode):
+    """What a builder takes: the judge's builder takes pairs, every other one a mode's batch."""
+    return (fake_pairs(),) if name == "prompt_judge" else (fake_batch(mode),)
+
+
 def skill_names(text):
     return FRAMEWORK_SKILL.findall(text)
 
@@ -45,7 +59,8 @@ class Prompts(unittest.TestCase):
 
     def rendered(self):
         """(mode, builder name, text) for every prompt builder called with every mode's batch."""
-        return [(mode, name, fn(fake_batch(mode))) for mode in t.MODES for name, fn in sorted(builders().items())]
+        return [(mode, name, fn(*arguments(name, mode))) for mode in t.MODES
+                for name, fn in sorted(builders().items())]
 
     def test_every_mode_prompt_carries_the_prefix(self):
         found = set(builders().values())

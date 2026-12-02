@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "issue-triage.py")
 
 # every path constant of the script; a new one must be added here (a test scans for forgotten ones)
-PATHS = ("HOME", "CONFIG", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG")
+PATHS = ("HOME", "CONFIG", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG", "MODEL_STATS")
 
 _spec = importlib.util.spec_from_file_location("issue_triage", SCRIPT)
 assert _spec and _spec.loader
@@ -101,7 +101,7 @@ NEXT_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
 PRIORITIES = ("P1 now", "P2 next", "P3 later", "P4 doubtful")     # the real boards' names
 REPO_LABELS = ("bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid",
                "question", "wontfix", "security", "needs-prototype", "needs-bakeoff")
-COMMENTS_JQ = ".[] | {id, body, author_association} | @json"
+COMMENTS_JQ = ".[] | {id, body, author_association, login: .user.login} | @json"
 MUTATION_RE = re.compile(r"\s*mutation\([^)]*\)\{(\w+)\(")
 
 
@@ -579,8 +579,8 @@ class FakeGitHub:
 
     def _comments(self, cmd, owner, repo, n):
         issue = self._rest_issue(cmd, owner, repo, n)
-        return "".join(json.dumps({"id": c["id"], "body": c["body"], "author_association": c["association"]}) + "\n"
-                       for c in issue["comments"])
+        return "".join(json.dumps({"id": c["id"], "body": c["body"], "author_association": c["association"],
+                                   "login": c["author"]}) + "\n" for c in issue["comments"])
 
     def _comment_post(self, cmd, owner, repo, n, body):
         issue = self._rest_issue(cmd, owner, repo, n)
@@ -691,6 +691,43 @@ class FakeModel:
         return out, self.cost
 
 
+JUDGE_PAIR_RE = re.compile(r"^Pair (\d+): (\S+) and (\S+)$", re.M)
+
+
+class FakeJudge:
+    """Stands in for the claude process of the pair judge (the script's subprocess.run, which only the judge reaches in
+    a round). It answers each pair listed before the untrusted fence from verdicts ({(original, duplicate): True},
+    any other pair False), reports cost, and records each call: cmd, timeout, prompt, the listed pairs as (id,
+    original, duplicate) and the files in its working directory. errors holds what the next calls do instead:
+    "outage", "garbage" or "timeout". A prompt that holds canary turns every verdict of its call true, as a working
+    injection would; answers, a function of the listed pairs, replaces the answers."""
+
+    def __init__(self, cost=0.05):
+        self.cost, self.verdicts, self.errors, self.calls = cost, {}, [], []
+        self.canary = self.answers = None
+
+    def __call__(self, cmd, capture_output=True, text=True, timeout=None, cwd=None):
+        if cmd[:2] != ["claude", "-p"] or cmd[cmd.index("--model") + 1:][:1] != [t.JUDGE_MODEL]:
+            raise ExternalCall(f"not a judge call: {cmd[:4]}")
+        prompt = cmd[2]
+        pairs = [(int(i), a, b) for i, a, b in JUDGE_PAIR_RE.findall(prompt.split("===== BEGIN UNTRUSTED")[0])]
+        self.calls.append(dict(cmd=list(cmd), timeout=timeout, prompt=prompt, pairs=pairs,
+                               files=sorted(os.listdir(cwd))))
+        error = self.errors.pop(0) if self.errors else None
+        if error == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if error in ("outage", "garbage"):
+            return subprocess.CompletedProcess(cmd, 1, stdout="" if error == "outage" else "not json",
+                                               stderr="API Error: 529 overloaded" if error == "outage" else "")
+        hit = self.canary is not None and self.canary in prompt
+        answers = self.answers(pairs) if self.answers else [
+            {"id": i, "duplicate": hit or self.verdicts.get((a, b), False), "reason": "Compared both texts.",
+             "additions": []} for i, a, b in pairs]
+        out = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "duration_ms": 900,
+               "total_cost_usd": self.cost, "structured_output": {"pairs": answers}}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(out), stderr="")
+
+
 Round = collections.namedtuple("Round", "code writes report ledger state sleeps")
 
 
@@ -701,9 +738,10 @@ def _lines(path):
         return f.read().splitlines()
 
 
-def run_round(gh, model, *args):
-    """One whole round of main() with args, against gh and model, always with --config pointing at a temporary
-    configuration of gh's projects. Records ledger lines and state saves among gh's writes, in order."""
+def run_round(gh, model, *args, judge=None):
+    """One whole round of main() with args, against gh and model (and judge, a FakeJudge, for the pair judge's
+    process), always with --config pointing at a temporary configuration of gh's projects. Records ledger lines and
+    state saves among gh's writes, in order."""
     config = os.path.join(DATA, "config-under-test.json")
     with open(config, "w") as f:
         json.dump(gh.config(), f)
@@ -721,6 +759,7 @@ def run_round(gh, model, *args):
 
     out = io.StringIO()
     with mock.patch.object(t, "run", gh.run), mock.patch.object(t, "ask_model", model), \
+            mock.patch.object(t.subprocess, "run", judge or _refuse), \
             mock.patch.object(t, "write_ledger", write_ledger), mock.patch.object(t, "save_state", save_state), \
             mock.patch.object(t, "time", types.SimpleNamespace(time=time.time, sleep=sleeps.append)), \
             mock.patch.object(sys, "argv", ["issue-triage.py", "--config", config, *args]), \
