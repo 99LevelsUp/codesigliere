@@ -143,6 +143,8 @@ def relations_result(*picks):
 
 
 def mark_kind(body):
+    if t.is_duplicate_marking(body):
+        return "marking"
     for name, mark in (("triage", t.TRIAGE_MARK), ("closed", t.CLOSED_MARK), ("estimates", t.ESTIMATES_MARK)):
         if body.startswith(mark):
             return name

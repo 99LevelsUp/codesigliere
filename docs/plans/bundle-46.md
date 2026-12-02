@@ -178,6 +178,7 @@ The origin documents own the requirement text. IDs carry the issue number, so 46
 - **39-R21** adds 12-R11 to the `SKILL.md` description of the relations re-check.
 - **#39's R23 success criterion gains a clause:** a dry run of the pass on an issue with bare lines shows reasons where the model sees a connection. The dry run adds or removes no link, puts no outside linked issue's body into a trusted batch, and stays within the daily cap.
 - U17 writes the #39 changes into `docs/brainstorms/39-explicit-duplicate-flag.md`.
+- **39-R15's marking is posted bare** (owner's decision of 02.12.2026, relayed on #39, https://github.com/99LevelsUp/codesigliere/issues/39#issuecomment-7350041025). 39-R16's test (https://github.com/99LevelsUp/codesigliere/issues/39#issuecomment-7349007230) hit the stop condition "works only without the marker": behind the marker line GitHub does not mark the issue, while a bare "Duplicate of #N" marks it, adds no label and leaves it open. The owner resolved it with one exception to the marker rule: the marking is exactly "Duplicate of #N", and `MARK_DUPLICATES` is switched on. A trusted comment of that text, bare or behind the earlier marker line, counts as triage's own write: it is never the owner's words, a step record, a trigger or a mention (U18).
 - **46-R12's fix of "Later is Priority P4" is already in place.** `SKILL.md:43` reads `"Later" is Priority P3 (P4 = doubtful)`, so U10 only re-checks it.
 
 Product Contract preservation:

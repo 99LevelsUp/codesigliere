@@ -35,7 +35,7 @@ The duplicate check (full mode, backfill, duplicate-only run) pairs an issue wit
 issues, open and in its repository, and asks a separate judge without tools for a validated yes/no per pair; a
 pair with outside text is judged alone, and every judge call is logged in MODEL_STATS. A probable duplicate gets
 Next step Reject, a script-built flag block at the top of its triage record naming its original, the relates-to
-link and, while MARK_DUPLICATES is on, one "Duplicate of #N" comment built from the validated key. The owner's
+link and, while MARK_DUPLICATES is on, one bare "Duplicate of #N" comment built from the validated key. The owner's
 rejections are read from GitHub: a pair named in a record is not flagged again, and each round records the pairs
 of an issue the owner took out of Reject.
 
@@ -135,14 +135,15 @@ TRIAGE_MARK = MARK_PREFIX + "triage -->"
 CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
 BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decision and the like are other records
-DUPLICATE_MARK = MARK_PREFIX + "duplicate -->"      # the line before the duplicate marking triage posts
 # an issue with one of these Statuses has an analysis (#39); #66 renames Ready and In progress to the last two
 ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
 # GitHub's duplicate marking: a comment that reads "Duplicate of #N" marks its issue as a duplicate of #N in the same
-# repository. Triage builds it from DUPLICATE_MARKING, with or without a marker line before it; it is triage's own
-# write, so it is never a step record or the owner's words.
+# repository. Triage posts it bare from DUPLICATE_MARKING, the one exception to the marker rule: GitHub ignores the
+# marking behind a marker line (39-R16's test, owner's decision of 02.12.2026). A comment of exactly that text by the
+# owner or a collaborator, bare or with the marker line triage used before, is triage's own write: never a step
+# record, the owner's words or a mention. The owner writing the same text himself is read the same way.
 DUPLICATE_MARKING = "Duplicate of #{number}"
 DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #\d+" % re.escape(MARK_PREFIX), re.I)
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
@@ -620,10 +621,10 @@ def find_candidates(issue):
     for s in ((issue["parent"] or {}).get("subIssues") or {}).get("nodes", []):
         if node_key(s):
             add(node_key(s), s["title"], s["state"], s["id"], s["body"], s["authorAssociation"], "sibling")
-    # mentions count only in text written by the owner or collaborators
+    # mentions count only in text written by the owner or collaborators, not in triage's duplicate marking
     texts = [issue["body"]] if issue["author_trusted"] else []
-    texts += [c["body"] for c in issue["comments"]
-              if c["authorAssociation"] in TRUSTED_AUTHORS and not c["body"].startswith(MARK_PREFIX)]
+    texts += [c["body"] for c in issue["comments"] if c["authorAssociation"] in TRUSTED_AUTHORS
+              and not c["body"].startswith(MARK_PREFIX) and not is_duplicate_marking(c["body"])]
     mentioned = [k for k in mention_keys("\n".join(texts), issue["repo"]) if k not in excluded]
     for key in mentioned[:MAX_MENTIONS]:
         if key in cands:
@@ -667,7 +668,9 @@ def defang(text):
 
 
 def describe_comment(c):
-    if c["body"].startswith(MARK_PREFIX):
+    if c["authorAssociation"] in TRUSTED_AUTHORS and is_duplicate_marking(c["body"]):
+        who = "the duplicate marking triage posts (script-built, not the owner's words)"
+    elif c["body"].startswith(MARK_PREFIX):
         who = "an earlier automated step of the roadmap flow (model output, untrusted, not the owner's words)"
     else:
         who = f"{login(c['author'])} ({c['authorAssociation']})"
@@ -1886,10 +1889,11 @@ def marked_numbers(comments):
 
 
 def mark_duplicate(issue, original, run, changes):
-    """GitHub's duplicate marking on the flagged issue (39-R15) while MARK_DUPLICATES is on: a comment the script
-    builds from the original's validated key alone, posted once per pair (the issue's comments are read fresh and a
-    trusted marking of the same original, with or without the marker, means it was posted), never retried. In a dry
-    run it is only planned. Raises on a failed read or POST, so its caller's Next step is not written."""
+    """GitHub's duplicate marking on the flagged issue (39-R15) while MARK_DUPLICATES is on: a bare "Duplicate of #N"
+    comment the script builds from the original's validated key alone (no marker line: GitHub ignores the marking
+    then, 39-R16), posted once per pair (the issue's comments are read fresh and a trusted marking of the same
+    original, bare or with the marker line of earlier runs, means it was posted), never retried and never undone. In
+    a dry run it is only planned. Raises on a failed read or POST, so its caller's Next step is not written."""
     if not MARK_DUPLICATES:
         return
     repo, _, n = original.partition("#")
@@ -1899,7 +1903,7 @@ def mark_duplicate(issue, original, run, changes):
         return
     if not run.dry:
         gh("api", "-X", "POST", issues_api(issue, issue["number"], "comments"),
-           "-f", f"body={DUPLICATE_MARK}\n{DUPLICATE_MARKING.format(number=int(n))}", retry=False)
+           "-f", f"body={DUPLICATE_MARKING.format(number=int(n))}", retry=False)
     changes.append(f"marked as a duplicate of {ref(original)}")
 
 
@@ -2430,7 +2434,8 @@ def run_umbrellas(index, dry, report, notices, state):
 # Priority re-evaluation: change detection
 
 def is_duplicate_marking(body):
-    """Whether a comment is GitHub's duplicate marking as triage posts it, with or without a marker line."""
+    """Whether a comment is GitHub's duplicate marking as triage posts it (bare) or posted it before 39-R16's test
+    (behind the duplicate marker line)."""
     return bool(DUPLICATE_MARKING_RE.fullmatch((body or "").strip()))
 
 

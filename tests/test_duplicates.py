@@ -63,9 +63,10 @@ class DuplicateTest(unittest.TestCase):
         self.gh = harness.FakeGitHub(repos={"a": {"product": "P"}, "b": {}})
         self.model = harness.FakeModel()
         self.judge = harness.FakeJudge()
-        switch = mock.patch.object(t, "DUPLICATE_CHECK", True)
-        switch.start()
-        self.addCleanup(switch.stop)
+        for name, on in (("DUPLICATE_CHECK", True), ("MARK_DUPLICATES", False)):    # Marking switches it on
+            switch = mock.patch.object(t, name, on)
+            switch.start()
+            self.addCleanup(switch.stop)
         self.gh.add_issue("a", 10, title="Parser drops comments", body="The parser drops comments in strings.")
         self.model.results["a#10"] = R()
 
@@ -933,7 +934,8 @@ class Observation(DuplicateTest):
 class Marking(DuplicateTest):
     """GitHub's "Duplicate of #N" marking on the flagged issue (39-R15), behind its own switch: built by the script
     from the chosen original's key, posted once per pair (checked on GitHub), after the record and before the ledger
-    and Next step, never retried."""
+    and Next step, never retried. It is posted bare, without a marker line, because GitHub ignores the marking
+    otherwise (39-R16's test, owner's decision of 02.12.2026), so it must never pass for the owner's words."""
 
     def setUp(self):
         super().setUp()
@@ -967,12 +969,12 @@ class Marking(DuplicateTest):
             for i, a, b in pairs]
         self.model.results["a#10"] = R(summary="Duplicate of #9 says the model.")
         r = self.round()
-        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #3"])     # the key's number only
+        self.assertEqual(self.markings(), ["Duplicate of #3"])     # the key's number only
         self.assertEqual(self.markings("a#3"), [])                                      # the original gets none
         self.assertTrue(t.is_duplicate_marking(self.markings()[0]))
         mine = [w for w in r.writes if "a#10" in w]
         at = mine.index(("comment+", "a#10", "triage"))
-        self.assertEqual(mine[at:], [("comment+", "a#10", "triage"), ("comment+", "a#10", "marker"),
+        self.assertEqual(mine[at:], [("comment+", "a#10", "triage"), ("comment+", "a#10", "marking"),
                                      ("ledger", "a#10", "triage"), ("field", "a#10", "Estimate", 60),
                                      ("field", "a#10", "Next step", "Reject")])
         self.assertIn("marked as a duplicate of " + t.ref("a#3"), self.chat(r))
@@ -992,10 +994,15 @@ class Marking(DuplicateTest):
         self.assertNotIn("marked as a duplicate", r.report + r2.report)
 
     def test_an_earlier_marking_of_the_same_original_counts_with_or_without_the_marker(self):
-        for body in ("Duplicate of #3", t.DUPLICATE_MARK + "\nDuplicate of #3", "duplicate of #3\n"):
-            with self.subTest(body=body):
+        """The bare form is today's; the form with the duplicate marker line is how U13 built it before 39-R16's
+        test, so such a comment still counts as posted."""
+        old = t.MARK_PREFIX + "duplicate -->\nDuplicate of #3"
+        for body, author in (("Duplicate of #3", None), (old, None), ("duplicate of #3\n", None),
+                             ("Duplicate of #3", "colleague")):
+            with self.subTest(body=body, author=author):
                 self.setUp()
-                self.gh.add_comment("a#10", body)
+                self.gh.add_comment("a#10", body, author=author,
+                                    association="COLLABORATOR" if author else "OWNER")
                 self.flag_3()
                 self.round()
                 self.assertEqual(self.marking_posts(), [])
@@ -1014,7 +1021,7 @@ class Marking(DuplicateTest):
         self.search(4)
         self.judge.verdicts[("a#4", "a#10")] = True
         self.round()
-        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #4"])
+        self.assertEqual(self.markings(), ["Duplicate of #4"])
 
     def test_of_several_originals_only_the_chosen_one_is_marked(self):
         self.other(3)
@@ -1022,7 +1029,7 @@ class Marking(DuplicateTest):
         self.search(4, 3)
         self.judge.verdicts.update({("a#3", "a#10"): True, ("a#4", "a#10"): True})
         self.round()
-        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #3"])
+        self.assertEqual(self.markings(), ["Duplicate of #3"])
 
     def test_a_pair_only_reported_is_never_marked(self):
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
@@ -1037,10 +1044,10 @@ class Marking(DuplicateTest):
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
         r = self.round()
-        self.assertEqual((self.markings(), self.markings("a#12")), ([], [t.DUPLICATE_MARK + "\nDuplicate of #10"]))
+        self.assertEqual((self.markings(), self.markings("a#12")), ([], ["Duplicate of #10"]))
         self.assertEqual([w for w in r.writes if "a#12" in w and w[0] != "link"],
                          [("field", "a#12", "Status", "Reject proposed"), ("comment~", "a#12", "triage"),
-                          ("comment+", "a#12", "marker"), ("ledger", "a#12", "duplicate"),
+                          ("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"),
                           ("field", "a#12", "Next step", "Reject")])
         self.assertIn("marked as a duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
 
@@ -1079,11 +1086,52 @@ class Marking(DuplicateTest):
     def test_the_next_round_finds_no_priority_trigger_on_either_issue(self):
         self.flag_3()
         harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)     # baselines of a#3 and a#10
-        self.assertIn(("comment+", "a#10", "marker"), self.round().writes)          # the marking, whatever it reads
+        self.assertIn(("comment+", "a#10", "marking"), self.round().writes)          # the marking, whatever it reads
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
         entries = r.state["priority"]["issues"]
         self.assertTrue({"a#3", "a#10"} <= set(entries))
         self.assertEqual({k: e.get("due") for k, e in entries.items() if e.get("due")}, {})
+
+    def test_the_posted_comment_is_the_bare_marking_and_nothing_else(self):
+        self.flag_3()
+        self.round()
+        (post,) = self.marking_posts()
+        self.assertEqual([a for a in post if str(a).startswith("body=")], ["body=Duplicate of #3"])
+
+    def test_the_bare_marking_is_labelled_as_triage_s_in_the_model_s_context(self):
+        def described(body, author="o", association="OWNER"):
+            return t.describe_comment(dict(body=body, author={"login": author}, authorAssociation=association,
+                                           createdAt="2026-12-02T10:00:00Z"))
+
+        for body in ("Duplicate of #3", t.MARK_PREFIX + "duplicate -->\nDuplicate of #3"):
+            with self.subTest(body=body):
+                text = described(body)
+                self.assertNotIn("comment by o (OWNER)", text)
+                self.assertIn("not the owner's words", text.splitlines()[0])
+        self.assertIn("comment by o (OWNER)", described("Same as #3, I think."))
+        stranger = described("Duplicate of #3", "stranger", "NONE")          # never promoted to triage's own write
+        self.assertIn("comment by stranger (NONE)", stranger)
+
+    def test_the_bare_marking_mentions_no_candidate(self):
+        """The owner's #N mentions make candidates; the marking under his account is triage's own write."""
+        for body, pairs in (("Duplicate of #3", []), ("Same as #3, I think.", [[("a#3", "a#10")]])):
+            with self.subTest(body=body):
+                self.setUp()
+                self.other(3)
+                self.gh.add_comment("a#10", body)
+                self.round()
+                self.assertEqual([listed(c) for c in self.judge.calls], pairs)
+
+    def test_the_bare_marking_is_not_the_owner_s_words_about_a_pair(self):
+        self.other(3)
+        self.search(3)
+        self.gh.add_comment("a#10", "Duplicate of #3")
+        self.gh.add_comment("a#10", "Maybe the same as #3?")
+        self.round()
+        (call,) = self.judge.calls
+        words = call["prompt"].split(FENCE_BEGIN)[0].split("The owner's words about pair 1:")[1]
+        self.assertIn("Maybe the same as #3?", words)
+        self.assertNotIn("Duplicate of #3", words)
 
 
 class Rejection(DuplicateTest):
