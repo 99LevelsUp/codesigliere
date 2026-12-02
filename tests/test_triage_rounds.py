@@ -6,6 +6,7 @@ state.json (35-R3). Standard library only: python3 -m unittest discover -s tests
 """
 import os
 import unittest
+from datetime import datetime
 
 import harness
 
@@ -78,6 +79,35 @@ class FullRound(RoundTest):
         before = self.gh.issue("a#1")["updated_at"]
         harness.run_round(self.gh, self.model)
         self.assertGreater(self.gh.issue("a#1")["updated_at"], before)
+
+
+class ModelRound(RoundTest):
+    """The fake model charges the day's spend like ask_model, and can fail or be out."""
+
+    def spend(self, r):
+        return r.state["spend"][datetime.now().strftime("%Y-%m-%d")]
+
+    def test_a_result_is_charged_its_cost(self):
+        self.new_issue_that_triage_rejects()
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.spend(r), {"all": 0.02, "outside": 0.0})
+
+    def test_a_failed_call_is_charged_the_cap_and_counted(self):
+        self.new_issue_that_triage_rejects()
+        self.model.errors["a#1"] = RuntimeError("claude -p gave no JSON: garbage")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(set(r.writes), {("state",)})
+        self.assertEqual(self.spend(r)["all"], t.MODEL_CALL_USD)
+        self.assertEqual(r.state["fails"]["a#1"]["count"], 1)
+        self.assertEqual(r.state["outage_runs"], 0)
+
+    def test_an_outage_is_not_charged_and_counts_the_run(self):
+        self.new_issue_that_triage_rejects()
+        self.model.errors["a#1"] = t.Outage("claude -p gave no JSON: overloaded")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(set(r.writes), {("state",)})
+        self.assertEqual(self.spend(r)["all"], 0.0)
+        self.assertEqual((r.state["fails"], r.state["outage_runs"]), ({}, 1))
 
 
 class DryRound(RoundTest):
@@ -157,7 +187,8 @@ class Harness(RoundTest):
         for cmd in (["gh", "api", "user"], ["gh", "api", "graphql", "-f", "query=query{viewer{login}}"],
                     ["gh", "api", "repos/o/a/issues/1/comments"],       # no -X and no fields: GET, but no --jq
                     ["gh", "api", "repos/o/a/labels", "-f", "per_page=100"],   # fields without -X: a POST
-                    ["gh", "issue", "close", "1"], ["git", "push"]):
+                    ["gh", "issue", "close", "1"], ["git", "push"],
+                    ["git", "-C", os.path.join(t.MIRRORS, "a"), "status"]):
             with self.subTest(cmd=cmd), self.assertRaises(harness.UnknownCall):
                 try:
                     self.gh.run(cmd)

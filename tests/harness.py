@@ -606,7 +606,7 @@ class FakeGitHub:
         if sub in (["config", "core.symlinks", "false"], ["fetch", "-q", "--prune", "origin"],
                    ["reset", "-q", "--hard", "origin/HEAD"]):
             return "git-sync", lambda: ""
-        if sub[:6] == ["log", "--oneline", "-n", "60", "--extended-regexp", sub[5]] and len(sub) == 6 \
+        if len(sub) == 6 and sub[:5] == ["log", "--oneline", "-n", "60", "--extended-regexp"] \
                 and sub[5].startswith("--grep="):
             pattern = re.compile(sub[5][len("--grep="):])
             return "git-log", lambda: "".join(f"{x}\n" for x in self.git_log.get(repo, []) if pattern.search(x))
