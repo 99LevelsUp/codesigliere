@@ -371,7 +371,8 @@ def project_fields(nodes, project):
     estimate = (item.get("est") or {}).get("number")
     return dict(item=item.get("id"), estimate=None if estimate is None else round(estimate),
                 next_step=(item.get("next") or {}).get("name"), status=(item.get("status") or {}).get("name"),
-                priority=priority_level((item.get("priority") or {}).get("name")), product=(item.get("product") or {}).get("name"))
+                priority=priority_level((item.get("priority") or {}).get("name")),
+                product=(item.get("product") or {}).get("name"))
 
 
 def wanted_mode(s, state):

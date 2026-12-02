@@ -26,7 +26,8 @@ def board(tag, product=("P",), drop_field=None, drop_option=None):
         opts = [{"id": f"{tag}-{name}-{o}", "name": o} for o in options if (name, o) != drop_option]
         return {"id": f"{tag}-F-{name}", "name": name, "options": opts}
     fields = [select("Status", STATUS), {"id": f"{tag}-F-Estimate", "name": "Estimate"},
-              select("Next step", NEXT), select("Priority", PRIORITY), select("Product", product), {"id": f"{tag}-F-Title", "name": "Title"}]
+              select("Next step", NEXT), select("Priority", PRIORITY), select("Product", product),
+              {"id": f"{tag}-F-Title", "name": "Title"}]
     return {"id": f"{tag}-PROJECT", "fields": {"nodes": [f for f in fields if f["name"] != drop_field]}}
 
 
@@ -135,12 +136,13 @@ class Discover(unittest.TestCase):
             self.discover(None)
 
     def test_missing_required_field(self):
-        for name in ("Status", "Estimate", "Next step"):
+        for name in ("Status", "Estimate", "Next step", "Priority"):
             with self.subTest(name=name), self.assertRaises(t.ConfigError):
                 self.discover(board("X", drop_field=name))
 
     def test_missing_required_option(self):
-        for field, option in (("Status", "Reject proposed"), ("Next step", "Done"), ("Next step", "Debug")):
+        for field, option in (("Status", "Reject proposed"), ("Next step", "Done"), ("Next step", "Debug"),
+                              ("Priority", "P2 next")):
             with self.subTest(option=option), self.assertRaises(t.ConfigError):
                 self.discover(board("X", drop_option=(field, option)))
 

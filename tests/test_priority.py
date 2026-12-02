@@ -5,6 +5,7 @@ Standard library only: python3 -m unittest discover -s tests
 """
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -66,9 +67,12 @@ class PriorityIsRequired(unittest.TestCase):
         self.assertEqual(p.option("Priority", "P4"), "X-Priority-P4 doubtful")
 
     def test_priority_is_read_as_its_level(self):
-        # the fake GitHub answers every field whatever the query asks, so the queries are checked here
+        # the fake GitHub answers every field whatever the query asks, so the queries are checked here: the alias
+        # project_fields reads, the field's name and its single-select value
+        asked = re.compile(r"\b" + re.escape('priority:fieldValueByName(name:"Priority")'
+                                             '{... on ProjectV2ItemFieldSingleSelectValue{name}}'))
         for query in (t.LIST_Q, t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
-            self.assertIn('priority:fieldValueByName(name:"Priority")', query)
+            self.assertRegex(query, asked)
         p = t.Project("o", 1, {"a": {}})
         p.id = "X-PROJECT"
 

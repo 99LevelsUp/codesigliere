@@ -346,7 +346,8 @@ class FakeGitHub:
         nodes = [{"id": item["id"], "project": {"id": pid},
                   "est": {"number": item["fields"]["Estimate"]} if "Estimate" in item["fields"] else None,
                   "next": single(item["fields"], "Next step"), "status": single(item["fields"], "Status"),
-                  "priority": single(item["fields"], "Priority"), "product": single(item["fields"], "Product")} for pid, item in issue["items"].items()]
+                  "priority": single(item["fields"], "Priority"), "product": single(item["fields"], "Product")}
+                 for pid, item in issue["items"].items()]
         return {"nodes": nodes}
 
     def _repo_issues(self, owner, repo):
