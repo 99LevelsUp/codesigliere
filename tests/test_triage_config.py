@@ -696,5 +696,93 @@ class RelatedRounds(RoundTest):
         self.assertEqual(second.state["pending_reasons"], {})
 
 
+# 39-R23: once the search changes, every open triaged issue gets one more relations run (KTD14)
+
+TRIAGED = {"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm", "Priority": "P3 later"}
+
+
+def seed_state(**state):
+    with open(t.STATE, "w") as f:
+        json.dump(state, f)
+
+
+class SearchVersion(unittest.TestCase):
+    """The state records the search version its relations marks belong to (absent: 1); a change of SEARCH_VERSION
+    clears them once."""
+
+    def setUp(self):
+        harness.fresh_data()
+        self.addCleanup(harness.fresh_data)
+
+    def loaded(self, **saved):
+        if saved:
+            seed_state(**saved)
+        return t.load_state()
+
+    def test_a_new_version_clears_the_relations_marks_once(self):
+        state = self.loaded(relations_checked={"a#1": "2026-11-01T00:00:00+00:00"})
+        self.assertEqual(state["search_version"], 1)                 # absent means 1
+        with mock.patch.object(t, "SEARCH_VERSION", 2):
+            t.new_search(state)
+            self.assertEqual((state["relations_checked"], state["search_version"]), ({}, 2))
+            state["relations_checked"]["a#1"] = "2026-11-02T00:00:00+00:00"
+            t.new_search(state)                                        # the next run clears nothing
+        self.assertEqual(state["relations_checked"], {"a#1": "2026-11-02T00:00:00+00:00"})
+
+    def test_a_fresh_state_has_nothing_to_clear_and_records_the_version(self):
+        state = self.loaded()
+        with mock.patch.object(t, "SEARCH_VERSION", 2):
+            t.new_search(state)
+        self.assertEqual((state["relations_checked"], state["search_version"]), ({}, 2))
+
+    def test_version_1_clears_nothing(self):
+        state = self.loaded(relations_checked={"a#1": "2026-11-01T00:00:00+00:00"})
+        t.new_search(state)
+        self.assertEqual((state["relations_checked"], state["search_version"]),
+                         ({"a#1": "2026-11-01T00:00:00+00:00"}, 1))
+
+    def test_an_unreadable_version_counts_as_1(self):
+        for bad in ("2", 2.0, True, 0, None, [2]):
+            with self.subTest(bad=bad):
+                version = self.loaded(search_version=bad)["search_version"]
+                self.assertEqual((type(version), version), (int, 1))         # True == 1, but it is no version
+        self.assertEqual(self.loaded(search_version=3)["search_version"], 3)
+
+
+class SearchVersionRounds(RoundTest):
+    """Whole rounds: a#1 was triaged and its related issues checked with today's search; the search finds a#2."""
+
+    def setUp(self):
+        super().setUp()
+        record = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
+                          fields=TRIAGED, comments=[harness.comment(record)])
+        self.gh.search["a"] = [2]
+        self.model.results["a#1"] = harness.relations_result()
+        seed_state(relations_checked={"a#1": "2026-11-01T00:00:00+00:00"})
+
+    def searched(self, *args):
+        """The round and the number of searches it sent."""
+        start = len(self.gh.calls)
+        r = harness.run_round(self.gh, self.model, *args)
+        return r, sum(kind == "search" for kind, _ in self.gh.calls[start:])
+
+    def test_a_search_change_re_checks_every_triaged_issue_once(self):
+        with mock.patch.object(t, "SEARCH_VERSION", 2):
+            r, searches = self.searched("--dry-run")
+            self.assertEqual(searches, 1)                                # the dry run selects a#1 again
+            self.assertEqual(r.state, {"relations_checked": {"a#1": "2026-11-01T00:00:00+00:00"}})   # unsaved
+            r, searches = self.searched()
+            self.assertEqual((searches, r.state["search_version"]), (1, 2))
+            self.assertIn("a#1", r.state["relations_checked"])
+            r, searches = self.searched()                                # the next round clears nothing
+            self.assertEqual(searches, 0)
+        self.assertEqual([c["mode"] for c in self.model.calls], ["relations", "relations"])
+
+    def test_today_s_search_clears_nothing(self):
+        r, searches = self.searched()
+        self.assertEqual((searches, self.model.calls), (0, []))
+
+
 if __name__ == "__main__":
     unittest.main()

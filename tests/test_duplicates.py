@@ -1454,6 +1454,42 @@ class Backfill(DuplicateTest):
         self.assertEqual((self.checks, self.judge.calls, r.state.get("dup_checked")), ([], [], {}))
         self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "search"], [])
 
+    def due_for_relations_too(self, key):
+        """state.json as seed() leaves it, but key still waits for its relations run (39-R23's re-check)."""
+        self.seed()
+        with open(t.STATE) as f:
+            state = json.load(f)
+        del state["relations_checked"][key]
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+
+    def test_relations_work_and_the_backfill_share_one_search(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        self.seed(checked=["a#22"])
+        self.due_for_relations_too("a#21")
+        self.model.results["a#21"] = dict(related=[])
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual(([c["mode"] for c in self.model.calls], self.checks), (["relations"], ["a#21"]))
+        searches = [cmd for kind, cmd in self.gh.calls if kind == "search"]
+        self.assertEqual(len(searches), 4)                             # 2 queries in repositories a and b, once
+        self.assertEqual(len(self.judge.calls), 1)
+        self.assertIn("a#21", r.state["dup_checked"])
+
+    def test_a_search_left_incomplete_is_searched_again_by_the_backfill(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        self.seed(checked=["a#22"])
+        self.due_for_relations_too("a#21")
+        self.gh.fail("search", "HTTP 422: Validation Failed", times=1)
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.model.calls, self.checks), ([], ["a#21"]))     # the relations run counted a failure
+        self.assertEqual(len([cmd for kind, cmd in self.gh.calls if kind == "search"]), 8)
+        self.assertIn("a#21", r.state["dup_checked"])                   # the backfill's own search completed
+        self.assertNotIn("a#21", r.state["fails"])
+
     def test_a_dry_run_backfill_writes_and_marks_nothing(self):
         self.triaged_with_record(12)
         self.triaged_with_record(21)

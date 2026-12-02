@@ -2145,7 +2145,7 @@ def run_duplicates(run, keys, forced, mirrored):
                 except RuntimeError as e:
                     raise Outage(f"refreshing the mirrors failed: {e}") from e
                 mirrored = True
-            cands, complete = find_candidates(issue)
+            cands, complete = run.candidates(issue)
             done, problems, found = check_only(issue, cands, complete, run)
         except Outage as e:
             log(f"duplicate check of {key}: outage: {e}")
@@ -2563,7 +2563,21 @@ def load_state():
                           if isinstance(v, list) and all(isinstance(x, str) for x in v)}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
+    # the candidate search that relations_checked belongs to (SEARCH_VERSION; absent or unreadable: 1)
+    v = state.get("search_version")
+    state["search_version"] = v if type(v) is int and v >= 1 else 1
     return state
+
+
+def new_search(state):
+    """The one-time relations re-check after a change of the candidate search (39-R23, KTD14): when SEARCH_VERSION
+    differs from the version the state's relations marks belong to, they are cleared, so every open triaged issue
+    gets one relations run with the new search, and the state records the version. A fresh or lost state has nothing
+    to clear; a dry run clears in memory only."""
+    if state["search_version"] != SEARCH_VERSION:
+        log(f"search version {state['search_version']} -> {SEARCH_VERSION}: relations marks cleared for a re-check")
+        state["relations_checked"] = {}
+        state["search_version"] = SEARCH_VERSION
 
 
 def save_state(state):
@@ -2580,7 +2594,8 @@ class Run:
     the day's spend (spend(usd, outside)) and its limit check (over_limit(outside, cap): would a call with worst
     case cap pass a limit), the index of all issues, the report, notice and outage lists, the Priority
     re-evaluation triggers that fired, by issue key ({trigger id: what changed, in the script's own words}), the
-    comments the duplicate check read, by issue key, and whether an outage stopped that check for the run."""
+    comments the duplicate check read, by issue key, whether an outage stopped that check for the run, and the
+    completed candidate searches, by issue key (candidates())."""
 
     def __init__(self, state, dry, index=None, report=None, notices=None, spend=None, over_limit=None, outages=None):
         self.state, self.dry = state, dry
@@ -2590,11 +2605,22 @@ class Run:
         self.outages = [] if outages is None else outages
         self.spend, self.over_limit = spend, over_limit
         self.triggers, self.threads, self.check_down = {}, {}, False
+        self.searches = {}
 
     def save(self):
         """state.json now, atomically; a dry run saves nothing."""
         if not self.dry:
             save_state(self.state)
+
+    def candidates(self, issue):
+        """find_candidates(issue), searched once per issue and run, so relations work and the duplicate backfill share
+        the search (39-R23). An incomplete search is not kept: a later step searches again."""
+        if issue["key"] in self.searches:
+            return self.searches[issue["key"]]
+        found = find_candidates(issue)
+        if found[1]:
+            self.searches[issue["key"]] = found
+        return found
 
     def thread(self, key):
         """The comments of the issue behind key (issue_comments), read once per run."""
@@ -2701,6 +2727,7 @@ def main():
         log("another run holds the lock; skipping")
         return 0
     state = load_state()
+    new_search(state)
     notices, report, outages = [], [], []
     today = datetime.now().strftime("%Y-%m-%d")
     prev = state["spend"].get(today)
@@ -2812,7 +2839,7 @@ def main():
                     continue
                 if over_limit(not issue["trusted"]):
                     continue
-                cands, complete = ({}, False) if mode == "priority" else find_candidates(issue)
+                cands, complete = ({}, False) if mode == "priority" else run.candidates(issue)
             except Outage:
                 raise
             except RuntimeError as e:
