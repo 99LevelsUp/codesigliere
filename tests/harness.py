@@ -8,8 +8,10 @@ import atexit
 import importlib.util
 import os
 import shutil
+import subprocess
 import tempfile
 import time
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "issue-triage.py")
@@ -36,11 +38,12 @@ class ExternalCall(AssertionError):
     """A test reached a real process (gh, git or claude); fake run, gh, gql or ask_model instead."""
 
 
-def _refuse(cmd, timeout=120):
-    raise ExternalCall(f"a test tried to run {' '.join(map(str, cmd[:3]))}")
+def _refuse(cmd, **kwargs):
+    raise ExternalCall(f"a test tried to run {' '.join(map(str, cmd[:2]))}")
 
 
-t.run = _refuse
+# both process sites of the script, run() for gh and git and ask_model() for claude, go through this
+t.subprocess = types.SimpleNamespace(run=_refuse, TimeoutExpired=subprocess.TimeoutExpired)
 
 
 def reset():

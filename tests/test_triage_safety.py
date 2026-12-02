@@ -6,6 +6,7 @@ Standard library only: python3 -m unittest discover -s tests
 """
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -68,16 +69,21 @@ class Foundation(unittest.TestCase):
                     self.assertFalse(isinstance(d, str) and d.startswith(LIVE), f"{name}() defaults to live data")
 
     def test_no_real_process(self):
+        harness.reset()
+        self.addCleanup(harness.reset)
+        t.use_projects([t.Project("o", 1, {"a": {}})])
+        batch = [{"issue": {"repo": "a", "key": "a#1"}, "context": "a-1.md"}]
         spawned = []
 
-        def spawn(*a, **k):      # stands in for the real process even if the guard is missing
-            spawned.append(a)
-            raise OSError("no process in tests")
-        with mock.patch.object(t.subprocess, "run", spawn):
-            with self.assertRaises(harness.ExternalCall):
-                t.run(["gh", "api", "user"])
-            with self.assertRaises(harness.ExternalCall):
-                t.gh("api", "user")
+        def spawn(cmd, **k):      # stands in for a real process even if the guard is missing
+            spawned.append(cmd[0])
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        calls = {"gh": lambda: t.gh("api", "user"), "git": lambda: t.run(["git", "log"]),
+                 "claude": lambda: t.ask_model("full", batch, harness.DATA, lambda cost, b: None)}
+        with mock.patch.object(subprocess, "run", spawn):
+            for name, call in calls.items():
+                with self.subTest(name=name), self.assertRaises(harness.ExternalCall):
+                    call()
         self.assertEqual(spawned, [])
 
     def test_reset_restores_the_per_test_globals(self):
