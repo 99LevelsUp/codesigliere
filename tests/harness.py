@@ -8,6 +8,7 @@ import atexit
 import collections
 import contextlib
 import copy
+import gc
 import importlib.util
 import io
 import json
@@ -769,6 +770,9 @@ def run_round(gh, model, *args, judge=None):
     """One whole round of main() with args, against gh and model (and judge, a FakeJudge, for the pair judge's
     process), always with --config pointing at a temporary configuration of gh's projects. Records ledger lines and
     state saves among gh's writes, in order."""
+    # an earlier round's lock is released with its main() frame; an outage's traceback in that frame's outage list
+    # keeps the frame in a reference cycle until the collector runs (one round per process outside the tests)
+    gc.collect()
     config = os.path.join(DATA, "config-under-test.json")
     with open(config, "w") as f:
         json.dump(gh.config(), f)

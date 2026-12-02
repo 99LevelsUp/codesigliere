@@ -137,6 +137,9 @@ JUDGE_CALL_USD = 0.70          # per-call cap of the judge for trusted pairs (tw
 # outside pair): three such calls fit the outside share
 JUDGE_OUTSIDE_CALL_USD = 0.30
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
+# of them with outside text, each its own call: as many as the outside share holds, so a check judged all or none
+# fits an empty day (F1); trusted candidates are paired first, so outside ones cannot crowd them out (A2)
+OUTSIDE_PAIRS_PER_ISSUE = int(DAILY_USD_OUTSIDE // JUDGE_OUTSIDE_CALL_USD)
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
 DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate check they never had (39-R18): slow, continuous
 # GitHub's "Duplicate of #N" marking on a flagged issue (39-R15), posted bare: on after 39-R16's recorded test on
@@ -618,6 +621,11 @@ def hybrid_search(repo, text):
             if it.get("repository_url", "").lower() == want and "pull_request" not in it]
 
 
+def search_seconds(issue):
+    """The longest the candidate search for issue takes at the search's pace."""
+    return len(proj(issue).repos) * len(search_queries(issue, SEARCH_VERSION)) * SEARCH_INTERVAL_S
+
+
 def snippet(body):
     """The start of an issue's text for the context file, on one line."""
     return re.sub(r"\s+", " ", body)[:300]
@@ -997,9 +1005,9 @@ def model_call_fits():
     return DEADLINE - time.time() >= MIN_MODEL_CALL_S + CALL_MARGIN_S + (JUDGE_TIMEOUT_S if DUPLICATE_CHECK else 0)
 
 
-def judge_fits():
-    """Whether the run time left holds one judge call and its margin."""
-    return DEADLINE - time.time() >= JUDGE_TIMEOUT_S + CALL_MARGIN_S
+def judge_fits(calls=1, seconds=0):
+    """Whether the run time left holds that many judge calls and their margin, after seconds of other work."""
+    return DEADLINE - time.time() >= seconds + calls * JUDGE_TIMEOUT_S + CALL_MARGIN_S
 
 
 def ask_model(mode, batch, batch_dir, spend):
@@ -1550,6 +1558,8 @@ CHECK_DOWN = "an outage stopped the duplicate check for this run"
 NO_TIME = "too little run time was left for the judge"
 NO_MONEY = "the daily cost limit was reached"
 NO_OUTSIDE_MONEY = "the daily cost share for outside text was reached"
+SEARCH_INCOMPLETE = "the candidate search was incomplete"
+NOT_CHECKED = "Not checked: "         # the start of the block's note on an incomplete check
 NOT_DUPLICATE_RE = re.compile(r"\bnot a duplicate of\s+((?:[\w.-]+/)?[\w.-]*#\d+)", re.I)
 
 
@@ -1668,11 +1678,12 @@ class DupCheck:
     original and duplicate (see pair_side), only_reported (both issues have an analysis), outside (its call holds
     outside text), words (the owner's words about the pair) and verdict (the validated answer, None while unjudged);
     rejected: the candidates whose pair the owner rejected in his own words (C7); carried: the pairs he rejected in the
-    issue's own record (own_rejections); cut: candidates the cap left out; problems: why pairs stayed unjudged. The
-    check is complete when problems is empty."""
+    issue's own record (own_rejections); cut: candidates the caps left out, cut_outside those of them with outside
+    text; problems: why pairs stayed unjudged. The check is complete when problems is empty."""
 
     def __init__(self):
-        self.pairs, self.rejected, self.carried, self.cut, self.problems = [], [], {}, 0, []
+        self.pairs, self.rejected, self.carried, self.problems = [], [], {}, []
+        self.cut = self.cut_outside = 0
 
     def fail(self, why):
         if why not in self.problems:
@@ -1681,10 +1692,10 @@ class DupCheck:
 
 def pair_up(issue, cands, run, record, rewrite, check):
     """Fills check with the issue's pairs (39-R2 to R6, R20): its candidates and its linked issues, open and in its
-    repository, until PAIRS_PER_ISSUE. A pair named in the other issue's triage record is skipped, and one named in
-    the issue's own record unless this run replaces that record and the owner did not reject the pair (C6, the
-    rejections in check.carried); a pair the owner rejects in his own words is skipped and kept in check.rejected
-    (C7)."""
+    repository, those without outside text first (A2), until PAIRS_PER_ISSUE, of them at most OUTSIDE_PAIRS_PER_ISSUE
+    with outside text. A pair named in the other issue's triage record is skipped, and one named in the issue's own
+    record unless this run replaces that record and the owner did not reject the pair (C6, the rejections in
+    check.carried); a pair the owner rejects in his own words is skipped and kept in check.rejected (C7)."""
     key, repo, owner = issue["key"], issue["repo"], proj(issue).owner
     mine = run.thread(key)
     my_words = owner_words(mine, owner)
@@ -1694,13 +1705,35 @@ def pair_up(issue, cands, run, record, rewrite, check):
     linked = sorted(issue["related"] - set(cands), key=lambda k: int(k.partition("#")[2]))
     order = [k for k in [*cands, *linked]
              if k != key and k.partition("#")[0] == repo and run.index.get(k, {}).get("open", True)]
-    for i, other in enumerate(order):
-        if len(check.pairs) == PAIRS_PER_ISSUE:
-            check.cut = len(order) - i
-            break
+    found = []
+    for other in order:
         try:
             c = cands.get(other) or brief_issue(other)
-            theirs = run.thread(other) if c and c["state"] == "open" else None
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: reading {other} for the duplicate check failed: {e}")
+            check.fail(f"reading {ref(other)} failed")
+            continue
+        if c:
+            found.append(c)
+
+    def outside(c):
+        return me["outside"] or outside_text(c["outside"], c["body"])
+    found.sort(key=outside)                          # stable: the trusted ones first, each group in its order
+    outside_left = OUTSIDE_PAIRS_PER_ISSUE
+    for i, c in enumerate(found):
+        if len(check.pairs) == PAIRS_PER_ISSUE:
+            check.cut += len(found) - i
+            check.cut_outside += sum(map(outside, found[i:]))
+            break
+        if outside(c) and not outside_left:
+            check.cut += 1
+            check.cut_outside += 1
+            continue
+        other = c["key"]
+        try:
+            theirs = run.thread(other) if c["state"] == "open" else None
         except Outage:
             raise
         except RuntimeError as e:
@@ -1713,8 +1746,8 @@ def pair_up(issue, cands, run, record, rewrite, check):
         if says_not_duplicate(my_words, repo, other) or says_not_duplicate(their_words, repo, key):
             check.rejected.append(c)
             continue
-        found = newest_record(theirs, TRIAGE_MARK)
-        if other in named or key in dup_named(found and found[1]):
+        record_ = newest_record(theirs, TRIAGE_MARK)
+        if other in named or key in dup_named(record_ and record_[1]):
             continue
         side = pair_side(c, run.index.get(other, {}).get("status"), theirs)
         original, duplicate, only_reported = orient(me, side)
@@ -1722,7 +1755,8 @@ def pair_up(issue, cands, run, record, rewrite, check):
         words += [w for w in their_words if key in mention_keys(w, repo)]
         check.pairs.append(dict(id=len(check.pairs) + 1, original=original, duplicate=duplicate,
                                 only_reported=only_reported, outside=me["outside"] or side["outside"], words=words,
-                                verdict=None, their_record=found and found[1]))
+                                verdict=None, their_record=record_ and record_[1]))
+        outside_left -= check.pairs[-1]["outside"]
 
 
 def judge_answers(answers, ids):
@@ -1775,11 +1809,14 @@ def judge_pairs(issue, check, run, whole=False):
     """Judges check's pairs: the trusted ones together, each one with outside text alone (39-R7). Before each call the
     run budget and the worst case of its cost (judge_cap) are checked; a call that cannot run, fails or leaves a pair
     without a valid answer leaves pairs unjudged. whole: the worst case of all the calls is checked first, and none
-    runs without room for every one, since a check left incomplete is run again in full. An outage propagates."""
+    runs without room for every one, in money and in run time, since a check left incomplete is run again in full.
+    An outage propagates, after the call's observation line."""
     trusted = [p for p in check.pairs if not p["outside"]]
     calls = ([trusted] if trusted else []) + [[p] for p in check.pairs if p["outside"]]
     outside_calls = len(calls) - bool(trusted)
     why = whole and calls and no_money(run, bool(trusted) * JUDGE_CALL_USD, outside_calls * JUDGE_OUTSIDE_CALL_USD)
+    if whole and calls and not judge_fits(len(calls)):
+        why = NO_TIME
     if why:
         check.fail(why)
         return
@@ -1799,7 +1836,8 @@ def judge_pairs(issue, check, run, whole=False):
             run.spend(usd, outside)
         try:
             d = ask_judge(pairs, charge)
-        except Outage:
+        except Outage as e:
+            observe(run, issue, pairs, outside, sum(charged), None, time.time() - start, e)
             raise
         except RuntimeError as e:
             log(f"{issue['key']}: the duplicate judge failed: {e}")
@@ -1816,9 +1854,10 @@ def judge_pairs(issue, check, run, whole=False):
 
 def duplicate_check(issue, cands, run, record=None, rewrite=True, whole=False):
     """The duplicate check of an open issue (#39) up to the verdicts. record is the issue's triage record before this
-    run; rewrite: this run replaces it; whole: judge all pairs or none (judge_pairs). Never raises for GitHub or the judge: an outage stops the check for the rest of
-    the run (the run's outage flag is set once) and leaves the issue not checked, with its other writes going on. The
-    rejected pairs of the record are carried in any case, so no failure loses one."""
+    run; rewrite: this run replaces it; whole: judge all pairs or none (judge_pairs). Never raises for GitHub or the
+    judge: an outage stops the check for the rest of the run (the run's outage flag is set once) and leaves the issue
+    not checked, with its other writes going on. The rejected pairs of the record are carried in any case, so no failure
+    loses one."""
     check = DupCheck()
     check.carried = own_rejections(record, issue, run.index)
     try:
@@ -1930,12 +1969,15 @@ def flaggable(body):
 
 
 def with_dup_block(body, groups):
-    """A triage record with groups as its duplicate-check block: in place of the block it has, or a new block before
-    its summary when it has none."""
+    """A triage record with groups as its duplicate-check block: in place of the block it has (without groups, the
+    block and its heading go), or a new block before its summary when it has none."""
     block = render_groups(groups)
-    if dup_groups(body):
-        return DUP_SECTION_RE.sub(lambda m: m.group(1) + block + m.group(3), body, count=1)
-    return body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1)
+    m = DUP_SECTION_RE.search(body)
+    if m and not block:
+        return body[:m.start(1)] + body[m.start(3) + 2:]
+    if m:
+        return body[:m.start(2)] + block + body[m.end(2):]
+    return body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1) if block else body
 
 
 def with_related_lines(body, lines):
@@ -1949,12 +1991,13 @@ def with_related_lines(body, lines):
 
 
 def flag_in_record(pairs, run):
-    """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen
-    one) in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says
-    Reject, its old Next step and reason become the first alternative, its related line for each original is
-    script-built. Then, as in full mode: the links, Status Backlog -> Reject proposed, the record, the duplicate
-    marking (mark_duplicate), the ledger, and Next step Reject last; Priority is left as it is. A closed issue, an umbrella, one off the board or one without a record
-    that can take the flag is left alone. Returns its report line, or None."""
+    """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen one)
+    in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says Reject,
+    its old Next step and reason become the first alternative, its related line for each original is script-built. Then,
+    as in full mode: the links, Status Backlog -> Reject proposed, the record, the duplicate marking (mark_or_hold), the
+    ledger, and Next step Reject last (finish_flag; an entry saved in state's dup_pending before the record lets
+    finish_flags complete them in a later round when one fails); Priority is left as it is. A closed issue, an umbrella,
+    one off the board or one without a record that can take the flag is left alone. Returns its report line, or None."""
     key = pairs[0]["duplicate"]["key"]
     repo, _, n = key.partition("#")
     s = load_issue(repo, int(n), lean=True)
@@ -1976,22 +2019,78 @@ def flag_in_record(pairs, run):
                  run, changes)
     if (s["status"] or BACKLOG) == BACKLOG:
         set_status(s, REJECT_PROPOSED, run.dry, changes)
-    next_step = f"Next step {s['next_step'] or 'none'}->Reject"
+    pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])),
+                   status=s["status"])
     if run.dry:
         save_dry(s, body)
         mark_or_hold(s, pairs[0], run, changes)
     else:
+        run.state["dup_pending"][key] = pending        # saved before the record: a later failure is finished (F2)
+        run.save()
         run.edit_record(s, found[0], body)
         changes.append("triage comment updated")
         clear_pending(s, run)
-        mark_or_hold(s, pairs[0], run, changes)
-        write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
-                          status=s["status"], next_step="Reject"), changes + [next_step])
-        set_field(s, "Next step", option="Reject")
-        run.state["dup_flags"][key] = [p["original"]["key"] for p in pairs]
+        finish_flag(s, pending, run, changes)
     chat = [chat_reason(p, key) for p in pairs if not may_hold(p, key)]
-    changes += [next_step, f"probable duplicate of {ref(pairs[0]['original']['key'])}", *chat]
-    return f"{key} [duplicate] {plain(s['title'])}: {'; '.join(changes)}"
+    return f"{key} [duplicate] {plain(s['title'])}: {'; '.join(flag_changes(s, pending, changes) + chat)}"
+
+
+def flag_changes(s, pending, changes):
+    return changes + [f"Next step {s['next_step'] or 'none'}->Reject",
+                      f"probable duplicate of {ref(pending['originals'][0])}"]
+
+
+def finish_flag(s, pending, run, changes):
+    """The writes of a flag after its record (flag_in_record, finish_flags): the duplicate marking or the note that it
+    waits for the owner, the ledger and Next step Reject last; then the observation cache takes the issue and the
+    pending entry goes. A failed write raises, and the pending entry stays for the next round."""
+    key = s["key"]
+    if MARK_DUPLICATES and pending["held"]:
+        changes.append(MARK_HELD[2:])
+    else:
+        mark_duplicate(s, pending["originals"][0], run, changes)
+    write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
+                      status=s["status"], next_step="Reject"), flag_changes(s, pending, changes))
+    set_field(s, "Next step", option="Reject")
+    run.state["dup_flags"][key] = pending["originals"]
+    run.state["dup_pending"].pop(key, None)
+    run.save()
+
+
+def finish_flags(run):
+    """F2: the flags whose record was written in an earlier round but whose later writes failed (state's
+    dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger and Next step
+    Reject. An entry goes without writes when the issue closed or its record does not flag it with the same original
+    (the record write failed or the owner edited it); when the owner changed its Status meanwhile, the observation
+    pass takes it (dup_flags), which records a rejection. A failed read or write waits for the next round; a dry run
+    leaves the entries alone."""
+    pending = run.state["dup_pending"]
+    for key, entry in list(pending.items()) if not run.dry else ():
+        repo, _, n = key.partition("#")
+        try:
+            s = load_issue(repo, int(n), lean=True)
+            found = find_comment(s, TRIAGE_MARK)
+            flagged = [line_key(x[2:]) for label, lines in dup_groups(found and found[1]) if label == DUP_FLAGGED
+                       for x in lines]
+            if not (s["open"] and flagged[:1] == entry["originals"][:1]):
+                log(f"{key}: an interrupted flag dropped: the issue is closed or its record does not hold the flag")
+                pending.pop(key)
+                run.save()
+                continue
+            if s["status"] != entry["status"] or s["next_step"] == "Reject":
+                run.state["dup_flags"][key] = entry["originals"]       # the observation pass reads what happened
+                pending.pop(key)
+                run.save()
+                continue
+            changes = []
+            finish_flag(s, entry, run, changes)
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: finishing an interrupted flag failed: {e}")
+            continue
+        run.report.append(f"{key} [duplicate] {plain(s['title'])}: the flag of an earlier round finished: "
+                          f"{'; '.join(flag_changes(s, entry, changes))}")
 
 
 def marked_numbers(comments):
@@ -2095,10 +2194,12 @@ def dup_block(check, key):
     if check.problems:
         unjudged = sum(p["verdict"] is None for p in check.pairs)
         counted = f" ({unjudged} of {len(check.pairs)} pairs without a verdict)" if check.pairs else ""
-        parts.append(f"Not checked: {'; '.join(check.problems)}{counted}. A missing flag does not mean that no "
+        parts.append(f"{NOT_CHECKED}{'; '.join(check.problems)}{counted}. A missing flag does not mean that no "
                      "candidate is a duplicate.")
     if check.cut:
-        parts.append(f"Cut by the cap ({PAIRS_PER_ISSUE} pairs per issue): candidates not compared: {check.cut}.")
+        outside = f", {check.cut_outside} of them with outside text" if check.cut_outside else ""
+        parts.append(f"Cut by the cap ({PAIRS_PER_ISSUE} pairs per issue, at most {OUTSIDE_PAIRS_PER_ISSUE} of them with "
+                     f"outside text): candidates not compared: {check.cut}{outside}.")
     return "\n\n".join(parts)
 
 
@@ -2108,6 +2209,8 @@ def apply_full(issue, r, cands, run, rec):
     earlier = earlier_related(found) or ""     # a re-triage keeps the earlier lines
     check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else DupCheck()
     key = issue["key"]
+    if DUPLICATE_CHECK and key not in run.searches:     # candidates the search missed were never compared (F4)
+        check.fail(SEARCH_INCOMPLETE)
     flagged, theirs, reported = confirmed_split(check, key)
     links = {}
     for pairs, reason in ((flagged, DUP_RELATED), (theirs, DUP_ORIGINAL_OF), (reported, DUP_REPORTED_RELATED)):
@@ -2245,19 +2348,19 @@ RUN_WIDE = (NO_TIME, NO_MONEY, NO_OUTSIDE_MONEY, CHECK_DOWN)        # problems o
 
 def check_only(issue, cands, complete, run):
     """The duplicate check of an issue without the main model, for the backfill (39-R18) and the duplicate-only run
-    (39-R19), and what follows from it in the existing records: the issue itself flagged with the first alternative
-    from its record (flag_in_record; one whose record cannot take the flag is told in the report), the other issue of
-    a pair it is the original of flagged the same way (flag_others), the pairs of two analysed issues only reported in
-    its record (report_in_record). Its own record is otherwise left as it is, also when the check did not complete:
-    that record never claimed a check (C16). An incomplete candidate search counts as an incomplete check, and the
-    judge runs for all pairs or none, so an issue that stays due is not paid for twice. Returns
-    (whether the check completed and every flag went through, its problems, whether it found anything); raises on a
-    failed read or write of the issue itself."""
+    (39-R19), and what follows from it in the existing records: the issue itself flagged with the first alternative from
+    its record (flag_in_record; one whose record cannot take the flag is told in the report), the other issue of a pair
+    it is the original of flagged the same way (flag_others), the pairs of two analysed issues only reported in its
+    record (report_in_record). Its own record is otherwise left as it is, also when the check did not complete: that
+    record never claimed a check (C16); a completed check removes a note of an incomplete one (drop_not_checked). An
+    incomplete candidate search counts as an incomplete check, and the judge runs for all pairs or none, so an issue
+    that stays due is not paid for twice. Returns (whether the check completed and every flag went through, its
+    problems, whether it found anything); raises on a failed read or write of the issue itself."""
     key = issue["key"]
     found = find_comment(issue, TRIAGE_MARK)
     check = duplicate_check(issue, cands, run, found and found[1], rewrite=False, whole=True)
     if not complete:
-        check.fail("the candidate search was incomplete")
+        check.fail(SEARCH_INCOMPLETE)
     flagged, theirs, reported = confirmed_split(check, key)
     if flagged:
         line = flag_in_record(flagged, run)
@@ -2271,7 +2374,28 @@ def check_only(issue, cands, complete, run):
     changes += [chat_reason(p, key) for p in reported if not may_hold(p, key)]
     if changes:
         run.report.append(f"{key} [duplicate] {plain(issue['title'])}: {'; '.join(changes)}")
-    return not check.problems and flagged_all, check.problems, bool(flagged or theirs or reported)
+    done = not check.problems and flagged_all
+    if done:
+        drop_not_checked(issue, run)
+    return done, check.problems, bool(flagged or theirs or reported)
+
+
+def drop_not_checked(issue, run):
+    """The note of an incomplete check that full triage left in the issue's triage record, read fresh, is removed
+    once the check completed (F5); the record is edited only when it has the note, and the ledger gets a line."""
+    found = find_comment(issue, TRIAGE_MARK)
+    groups = dup_groups(found and found[1])
+    kept = [g for g in groups if not (g[0].startswith(NOT_CHECKED) and not g[1])]
+    if len(kept) == len(groups):
+        return
+    body = finish_body([with_dup_block(found[1], kept)])
+    if run.dry:
+        save_dry(issue, body)
+        return
+    run.edit_record(issue, found[0], body)
+    write_ledger(dict(ts=now_iso(), stage="duplicate", repo=issue["repo"], issue=issue["number"], title=issue["title"],
+                      status=issue["status"], next_step=issue["next_step"]),
+                 ["triage comment updated: the duplicate check completed, its note of an incomplete check removed"])
 
 
 def dup_due(s, state):
@@ -2282,13 +2406,16 @@ def dup_due(s, state):
 
 
 def run_duplicates(run, keys, forced, mirrored):
-    """The duplicate checks without the main model, after the round's other work. The backfill (forced False): keys
-    are the due issues in creation order, and at most DUP_BACKFILL_PER_RUN of those still due when loaded are
-    checked. --only repo#N --mode duplicates (forced): the issues named, open leaves, regardless of their mark. The
-    mirrors are refreshed once before the first check unless the round has done so. It stops before an issue when the
-    run time or the day's cost leaves no room for a judge call or an outage stopped the check or the search; such a
-    stop is not the issue's failure. A check that completes sets the mark; one that fails for the issue itself counts
-    as its failure (count_fail, so an issue that keeps failing is quarantined and the others get their turn)."""
+    """The duplicate checks without the main model, after the round's other work. The backfill (forced False): keys are
+    the due issues in creation order, and at most DUP_BACKFILL_PER_RUN of those still due when loaded are checked.
+    --only repo#N --mode duplicates (forced): the issues named, open leaves, regardless of their mark. The mirrors are
+    refreshed once before the first check unless the round has done so. It stops before an issue when the run time or
+    the day's cost leaves no room for a judge call or an outage stopped the check or the search, before the search when
+    the run time left does not hold it and one judge call, and after a check that the day's limit, the run time or an
+    outage left incomplete; such a stop is not the issue's failure. An issue whose own text is outside is passed over
+    without a search or a slot while the outside share has no room for one call (F1). A check that completes sets the
+    mark; one that fails for the issue itself counts as its failure (count_fail, so an issue that keeps failing is
+    quarantined and the others get their turn)."""
     taken = 0
     for key in keys:
         if not forced and taken == DUP_BACKFILL_PER_RUN:
@@ -2305,6 +2432,15 @@ def run_duplicates(run, keys, forced, mirrored):
                 continue
             if not forced and not dup_due(issue, run.state):
                 continue                       # changed since the round began
+            if not judge_fits(seconds=search_seconds(issue)):
+                if forced:
+                    run.notices.append(f"--only {key}: no room left in this run for the duplicate check")
+                break                          # no time for the search and one call: nothing searched in vain
+            if outside_text(not issue["author_trusted"], issue["body"]) and \
+                    run.over_limit(True, JUDGE_OUTSIDE_CALL_USD):
+                if forced:
+                    run.notices.append(f"--only {key}: the duplicate check found no room in the outside share today")
+                continue                       # every pair would be outside: no slot, no search; the others go on
             taken += 1
             if not mirrored:                   # spec_text reads the committed analyses; a failure ends the checks
                 try:
@@ -2335,6 +2471,8 @@ def run_duplicates(run, keys, forced, mirrored):
         elif not set(problems) <= set(RUN_WIDE):
             count_fail(run.state, key, f"the duplicate check did not complete: {'; '.join(problems)}", run.notices)
         run.save()
+        if not done and set(problems) & {NO_TIME, NO_MONEY, CHECK_DOWN}:
+            break                              # the run has no room left for another check
 
 
 def apply_relations(issue, r, cands, run, rec):
@@ -2750,6 +2888,11 @@ def load_state():
     # the issues the script flagged, with their originals: a cache for the observation pass, never the memory
     state["dup_flags"] = {k: v for k, v in _items(state.get("dup_flags"))
                           if isinstance(v, list) and all(isinstance(x, str) for x in v)}
+    # the flags whose record was written but whose marking, ledger or Next step may not have been (F2): finish_flags
+    state["dup_pending"] = {k: v for k, v in _items(state.get("dup_pending"))
+                            if isinstance(v, dict) and isinstance(v.get("originals"), list) and v["originals"]
+                            and all(isinstance(x, str) for x in v["originals"]) and isinstance(v.get("held"), bool)
+                            and (v.get("status") is None or isinstance(v.get("status"), str))}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
     # the candidate search that relations_checked belongs to (SEARCH_VERSION; absent or unreadable: 1), and the issues
@@ -2821,7 +2964,8 @@ class Run:
 
     def candidates(self, issue):
         """find_candidates(issue), searched once per issue and run, so relations work and the duplicate backfill share
-        the search (39-R23). An incomplete search is not kept: a later step searches again."""
+        the search (39-R23). An incomplete search is not kept: a later step searches again, and an issue missing from
+        searches had no complete search in this run."""
         if issue["key"] in self.searches:
             return self.searches[issue["key"]]
         found = find_candidates(issue)
@@ -2999,6 +3143,7 @@ def main():
             run_umbrellas(index, args.dry_run, report, notices, state)
             run.save()
             detect_changes(run, milestones)
+            finish_flags(run)          # flags an earlier round left half written (F2), before the observation pass
             observe_flags(run)         # its cache changes are saved with the round; a repeat finds nothing to record
         run.triggers.update((k, dict(e["due"])) for k, e in state["priority"]["issues"].items() if e["due"])
         if args.only:
@@ -3152,7 +3297,9 @@ def main():
                 break
             take, pending = pending[:min(args.parallel, room)], pending[min(args.parallel, room):]
             wave = [b for b in take if not over_limit(outside(b[1]))]
-            for (mode, batch, batch_dir), result, err in ex.map(run_batch, wave):
+            # every batch of the wave is charged before any result is handled: judge calls in apply_full check the
+            # day's spend, which must not leave out a batch still running (F3)
+            for (mode, batch, batch_dir), result, err in list(ex.map(run_batch, wave)):
                 keys_ = [w["issue"]["key"] for w in batch]
                 if err is None:
                     handle_result(mode, batch, *result)

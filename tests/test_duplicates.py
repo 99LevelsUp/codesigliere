@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -256,7 +257,39 @@ class Cap(DuplicateTest):
         with mock.patch.object(t, "PAIRS_PER_ISSUE", 2):
             self.round()
         self.assertEqual(listed(self.judge.calls[0]), [("a#3", "a#10"), ("a#4", "a#10")])
-        self.assertIn("Cut by the cap (2 pairs per issue): candidates not compared: 1.", self.block())
+        self.assertIn("Cut by the cap (2 pairs per issue, at most 3 of them with outside text): candidates not "
+                      "compared: 1.", self.block())
+
+    def test_the_constants_let_a_whole_check_fit_a_fresh_day(self):
+        """F1/A1: a check judged all or none must fit an empty day, or the backfill retries it for ever."""
+        self.assertGreaterEqual(t.OUTSIDE_PAIRS_PER_ISSUE, 1)
+        self.assertLessEqual(t.OUTSIDE_PAIRS_PER_ISSUE * t.JUDGE_OUTSIDE_CALL_USD, t.DAILY_USD_OUTSIDE)
+        self.assertLessEqual(t.JUDGE_CALL_USD + t.OUTSIDE_PAIRS_PER_ISSUE * t.JUDGE_OUTSIDE_CALL_USD, t.DAILY_USD_LIMIT)
+
+    def test_outside_candidates_cannot_crowd_out_trusted_ones(self):
+        """A2: trusted pairs first, at most OUTSIDE_PAIRS_PER_ISSUE with outside text; the record counts the rest."""
+        for n in (3, 4, 5, 6, 7):
+            self.other(n, author="stranger", association="NONE")
+        self.other(8)
+        self.other(9)
+        self.link("a#10", "a#9")
+        self.search(3, 4, 5, 6, 7, 8)
+        self.round()
+        self.assertEqual([listed(c) for c in self.judge.calls],
+                         [[("a#8", "a#10"), ("a#9", "a#10")], [("a#3", "a#10")], [("a#4", "a#10")], [("a#5", "a#10")]])
+        self.assertIn("Cut by the cap (8 pairs per issue, at most 3 of them with outside text): candidates not "
+                      "compared: 2, 2 of them with outside text.", self.block())
+        self.setUp()                                    # the same with a cap that the trusted pairs nearly fill
+        for n in (3, 4, 5, 6, 7):
+            self.other(n, author="stranger", association="NONE")
+        self.other(8)
+        self.other(9)
+        self.link("a#10", "a#9")
+        self.search(3, 4, 5, 6, 7, 8)
+        with mock.patch.object(t, "PAIRS_PER_ISSUE", 3):
+            self.round()
+        self.assertEqual([listed(c) for c in self.judge.calls], [[("a#8", "a#10"), ("a#9", "a#10")], [("a#3", "a#10")]])
+        self.assertIn("candidates not compared: 4, 4 of them with outside text.", self.block())
 
 
 class Calls(DuplicateTest):
@@ -530,7 +563,37 @@ class Budget(DuplicateTest):
         for key in ("a#10", "a#11"):
             self.assertEqual(self.gh.fields(key)["Next step"], "Brainstorm")
             self.assertIn("outage", self.block(key))
-        self.assertEqual(stats(), [])
+        (line,) = stats()                       # F6: the call that ended in the outage is observed too
+        self.assertEqual((line["issue"], line["cost_usd"], line["turns"]), ("a#10", 0, None))
+        self.assertIn("529 overloaded", line["error"])
+        self.assertEqual(verdicts([line]), {("a#3", "a#10"): None})
+
+    def test_parallel_batches_are_all_charged_before_any_judge_call(self):
+        """F3: with --parallel above 1 the wave's results are handled after every batch of the wave was charged, so a
+        judge call never spends the room reserved for a batch still running."""
+        self.spent_before(t.DAILY_USD_LIMIT - 3 * t.MODEL_CALL_USD, 0.0)      # room for a wave of exactly three
+        self.model.cost = t.MODEL_CALL_USD - 0.05
+        for n in (11, 12):
+            self.gh.add_issue("a", n, title=f"Parser issue {n}", body="The parser drops comments.")
+            self.model.results[f"a#{n}"] = R()
+        self.other(3)
+        self.search(3)
+        judged = threading.Event()
+
+        def judge(*args, **kw):
+            judged.set()
+            return self.judge(*args, **kw)
+
+        def model(mode, batch, batch_dir, spend):
+            if batch[0]["issue"]["key"] != "a#10":
+                judged.wait(1.0)                # a batch still running while the first one's result is handled
+            return self.model(mode, batch, batch_dir, spend)
+        with mock.patch.dict(t.MODES, {"full": t.MODES["full"]._replace(batch=1)}):
+            r = harness.run_round(self.gh, model, "--only", "a#10", "a#11", "a#12", "--parallel", "3", judge=judge)
+        self.assertEqual(len(self.model.calls), 3)
+        self.assertEqual(self.judge.calls, [])
+        self.assertLessEqual(self.spent(r)["all"], t.DAILY_USD_LIMIT)
+        self.assertIn("daily cost limit", self.block())
 
 
 class Reads(DuplicateTest):
@@ -742,8 +805,9 @@ class OtherIssues(DuplicateTest):
         self.assertEqual(self.section("a#10", "Related issues"),
                          f"- {t.ref('a#12')} (open) Parser issue 12: probable duplicate of this issue (the duplicate check)")
         tail = r.writes[r.writes.index(("field", "a#10", "Next step", "Brainstorm")) + 1:]
-        self.assertEqual(tail[:4], [("field", "a#12", "Status", "Reject proposed"), ("comment~", "a#12", "triage"),
-                                    ("ledger", "a#12", "duplicate"), ("field", "a#12", "Next step", "Reject")])
+        self.assertEqual(tail[:5], [("field", "a#12", "Status", "Reject proposed"), ("state",),  # the pending flag (F2)
+                                    ("comment~", "a#12", "triage"), ("ledger", "a#12", "duplicate"),
+                                    ("field", "a#12", "Next step", "Reject")])
         self.assertIn(("link", "a#10", "a#12"), r.writes)
         self.assertEqual([w for w in r.writes if "a#13" in w], [])                   # without a record: untouched
         self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
@@ -1108,6 +1172,68 @@ class Marking(DuplicateTest):
         self.assertEqual(self.gh.fields("a#12")["Next step"], "Brainstorm")
         self.assertEqual([x["issue"] for x in r.ledger], [10])
         self.assertIn(f"flagging {t.ref('a#12')} as a probable duplicate failed", self.chat(r))
+        self.assertEqual((r.state["dup_flags"], list(r.state["dup_pending"])), ({}, ["a#12"]))
+        # F2: the next round finishes the flag: one marking, the ledger, Next step Reject, the observation cache
+        self.gh.faults.clear()
+        r = harness.run_round(self.gh, self.model, "--max", "0", "--dry-run", judge=self.judge)
+        self.assertEqual((r.writes, list(t.load_state()["dup_pending"])), ([], ["a#12"]))     # a dry run leaves it
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual((self.markings("a#12"), len(self.marking_posts())), (["Duplicate of #10"], 2))
+        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual([w for w in r.writes if w[0] != "state"],
+                         [("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"),
+                          ("field", "a#12", "Next step", "Reject")])
+        self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
+        self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({"a#12": ["a#10"]}, {}))
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual(([w for w in r.writes if w[0] != "state"], len(self.marking_posts())), ([], 2))
+
+    def test_an_interrupted_flag_whose_record_was_never_written_is_dropped(self):
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        cid = self.gh.issue("a#12")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        r = self.round()
+        self.assertEqual(list(r.state["dup_pending"]), ["a#12"])
+        self.judge.verdicts.clear()                       # the backfill of a#10 in the next round flags nothing
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.markings("a#12")), ("Brainstorm", []))
+
+    def test_an_interrupted_flag_with_a_held_marking_is_finished_without_one(self):
+        self.gh.issue("a#10").update(author="stranger", association="NONE")
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        cid = self.gh.issue("a#12")["comments"][0]["id"]
+        edits = []
+
+        def item_edit_of_a12_next_step(cmd):
+            return "PVTI-a-12-1" in cmd and t.proj("a").field("Next step") in cmd and not edits.append(cmd)
+        self.gh.fail("item-edit", "HTTP 500: Internal Server Error", times=1, when=item_edit_of_a12_next_step)
+        self.round()
+        self.assertEqual((self.gh.fields("a#12")["Next step"], len(edits)), ("Brainstorm", 1))
+        self.assertTrue(self.block("a#12").endswith(t.MARK_HELD))
+        self.assertEqual(self.gh.issue("a#12")["comments"][0]["id"], cid)
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Reject")
+        self.assertEqual((self.markings("a#12"), self.marking_posts()), ([], []))
+        self.assertIn(t.MARK_HELD[2:], self.chat(r, "a#12"))
+
+    def test_an_interrupted_flag_the_owner_answered_meanwhile_goes_to_the_observation_pass(self):
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        self.gh.fail("comment-post", "HTTP 502: Bad Gateway", when=lambda cmd: "Duplicate of" in " ".join(cmd))
+        self.round()
+        self.gh.issue("a#12")["items"][self.gh.project_id]["fields"]["Status"] = "Backlog"     # the owner's answer
+        self.gh.faults.clear()
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.markings("a#12")), ("Brainstorm", []))
+        self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {"a#10": True})
+        self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({}, {}))
 
     def test_a_dry_run_plans_the_marking_and_posts_nothing(self):
         self.other(4, author="stranger", association="NONE")       # outside text, flagging the trusted a#10
@@ -1393,6 +1519,121 @@ class Backfill(DuplicateTest):
                          [[("a#21", "a#22")], [("a#21", "a#23")], [("a#21", "a#24")]])
         self.assertIn("a#21", r.state["dup_checked"])
 
+    def searched(self):
+        """The issue numbers whose candidate search ran in the last round (finds reads the last number)."""
+        return {int(re.findall(r"\d+", cmd[cmd.index("-f") + 1])[-1]) for kind, cmd in self.gh.calls if kind == "search"}
+
+    def spend(self, everything, outside):
+        with open(t.STATE) as f:
+            state = json.load(f)
+        state["spend"] = {datetime.now().strftime("%Y-%m-%d"): {"all": everything, "outside": outside}}
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+
+    def deadline(self, seconds, interval=0):
+        """The run time left at the round's start, and the search pace, as reset() would leave them."""
+        def reset(real=harness.reset):
+            real()
+            t.DEADLINE, t.SEARCH_INTERVAL_S = time.time() + seconds, interval
+        return mock.patch.object(harness, "reset", reset)
+
+    def test_outside_issues_without_room_in_their_share_leave_the_slots_to_the_others(self):
+        """F1: an issue whose own text is outside cannot be judged once the outside share is spent; it takes no slot
+        and no search, so the trusted issues behind it get their check."""
+        for n in (21, 22, 23):
+            self.other(n, author="stranger", association="NONE", comments=[harness.comment(record(""))])
+            self.finds[n] = [30]
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds[24] = [30]
+        self.seed(checked=["a#30"])
+        self.spend(0.0, t.DAILY_USD_OUTSIDE - 0.1)
+        self.checks.clear()
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.checks, self.searched()), (["a#24"], {24}))
+        self.assertEqual((sorted(r.state["dup_checked"]), r.state["fails"]), (["a#24", "a#30"], {}))
+
+    def test_a_trusted_issue_whose_outside_pair_finds_no_room_keeps_its_turn_for_the_next(self):
+        self.triaged_with_record(21)
+        self.other(23, author="stranger", association="NONE")
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds.update({21: [23, 30], 24: [30]})
+        self.seed(checked=["a#23", "a#30"])
+        self.spend(0.0, t.DAILY_USD_OUTSIDE - 0.1)
+        self.checks.clear()
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual(self.checks, ["a#21", "a#24"])
+        self.assertEqual((sorted(r.state["dup_checked"]), r.state["fails"]), (["a#23", "a#24", "a#30"], {}))
+
+    def test_no_room_in_the_daily_limit_for_the_whole_check_stops_the_backfill(self):
+        self.triaged_with_record(21)
+        self.other(23, author="stranger", association="NONE")
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds.update({21: [23, 30], 24: [30]})
+        self.seed(checked=["a#23", "a#30"])
+        self.spend(t.DAILY_USD_LIMIT - t.JUDGE_CALL_USD - 0.05, 0.0)       # one trusted call, not both
+        self.checks.clear()
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.checks, self.searched(), self.judge.calls), (["a#21"], {21}, []))
+        self.assertEqual((sorted(r.state["dup_checked"]), r.state["fails"]), (["a#23", "a#30"], {}))
+
+    def test_a_whole_check_needs_run_time_for_every_call(self):
+        self.triaged_with_record(21)
+        self.other(23, author="stranger", association="NONE")
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds.update({21: [23, 30], 24: [30]})
+        self.seed(checked=["a#23", "a#30"])
+        self.checks.clear()
+        with self.deadline(2 * t.JUDGE_TIMEOUT_S + t.CALL_MARGIN_S - 30):       # one call's window, not two
+            r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.checks, self.judge.calls, r.state["fails"]), (["a#21"], [], {}))
+        self.assertNotIn("a#21", r.state["dup_checked"])
+
+    def test_no_time_for_the_search_and_a_judge_call_stops_before_the_search(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(30)
+        self.finds[21] = [30]
+        self.seed(checked=["a#30"])
+        self.checks.clear()
+        with self.deadline(t.JUDGE_TIMEOUT_S + t.CALL_MARGIN_S + 50, interval=100):
+            r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.checks, self.searched(), r.sleeps, r.state["fails"]), ([], set(), [], {}))
+
+    def test_a_full_round_s_not_checked_note_goes_once_the_backfill_completes_the_check(self):
+        """F5: a record full triage wrote with a "Not checked" note loses the note when the backfill completes."""
+        self.triaged_with_record(21)
+        self.gh.add_issue("a", 30, title="Lexer issue 30", body="The lexer drops tokens.")
+        self.model.results["a#30"] = R()
+        self.finds[30] = [21]
+        self.seed(checked=["a#21"])
+        self.judge.errors = ["garbage"]
+        self.backfill()
+        self.assertIn("Not checked: the judge failed", self.block("a#30"))
+        before = self.gh.comment("a#30", t.TRIAGE_MARK)
+        r = self.backfill("--dry-run")
+        self.assertEqual((r.writes, self.gh.comment("a#30", t.TRIAGE_MARK)), ([], before))
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#30"])
+        after = self.gh.comment("a#30", t.TRIAGE_MARK)
+        self.assertNotIn(t.DUP_HEADING, after)
+        self.assertEqual(after, re.sub(r"### Duplicate check\n\n.*?\n\n(?=### Summary)", "", before, flags=re.S))
+        self.assertEqual([w for w in r.writes if w[0] != "state"],
+                         [("comment~", "a#30", "triage"), ("ledger", "a#30", "duplicate")])
+        self.assertIn("a#30", r.state["dup_checked"])
+
+    def test_the_note_goes_and_the_rest_of_the_block_stays(self):
+        rejected = "- " + t.ref("a#5") + " (open) Parser issue 5: the owner says it is not a duplicate"
+        note = "Not checked: the judge failed (1 of 1 pairs without a verdict). A missing flag does not mean that..."
+        self.other(21, comments=[harness.comment(record(t.DUP_REJECTED + "\n\n" + rejected + "\n\n" + note))])
+        self.triaged_with_record(30)
+        self.finds[21] = [30]
+        self.seed(checked=["a#30"])
+        self.backfill()
+        self.assertEqual(self.block("a#21"), t.DUP_REJECTED + "\n\n" + rejected)
+
     def test_the_mirrors_are_refreshed_only_for_backfill_work(self):
         mirror_calls = lambda: [kind for kind, _ in self.gh.calls if kind in ("clone", "git-sync")]  # noqa: E731
         self.triaged_with_record(21)
@@ -1490,6 +1731,7 @@ class Backfill(DuplicateTest):
         r = self.backfill()
         self.assertEqual((self.checks, self.gh.fields("a#30")["Next step"]), (["a#30"], "Brainstorm"))
         self.assertNotIn("a#30", r.state["dup_checked"])
+        self.assertIn("Not checked: the candidate search was incomplete", self.block("a#30"))      # F4
 
     def test_mode_duplicates_flags_the_unanalysed_other_with_this_issue_as_its_original(self):
         self.triaged_with_record(12)                                 # older, not analysed
