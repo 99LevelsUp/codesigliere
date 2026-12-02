@@ -20,10 +20,24 @@ Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
              owner's newest words; a title or body change of an outside thread at most daily), at most 8 a
              run: a changed value goes into the record's Decisions table, the ledger, then the field.
   relations  open issue with Estimate and Next step whose related issues were not checked completely:
-             only links related issues and updates the related section of its triage comment.
+             links related issues and merges them into the related section of its triage comment, keeping
+             earlier lines. A change of SEARCH_VERSION clears the relations marks once, so every open triaged
+             issue gets one relations run with the new search; from version 2 on, that run also asks the model
+             for the reasons of links whose line has none.
+  duplicates the duplicate check alone, while DUPLICATE_CHECK is on: a slow backfill of a few triaged leaves
+             a run whose check never completed, and --only repo#N --mode duplicates for the closing triage
+             after a brainstorm.
 Related issues are GitHub "relates to" links. Candidates come from GitHub hybrid issue search, the
 other sub-issues of the same parent and issues mentioned by the owner or collaborators; the model
 only picks among them, any number.
+
+The duplicate check (full mode, backfill, duplicate-only run) pairs an issue with its candidates and linked
+issues, open and in its repository, and asks a separate judge without tools for a validated yes/no per pair; a
+pair with outside text is judged alone, and every judge call is logged in MODEL_STATS. A probable duplicate gets
+Next step Reject, a script-built flag block at the top of its triage record naming its original, the relates-to
+link and, while MARK_DUPLICATES is on, one "Duplicate of #N" comment built from the validated key. The owner's
+rejections are read from GitHub: a pair named in a record is not flagged again, and each round records the pairs
+of an issue the owner took out of Reject.
 
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,

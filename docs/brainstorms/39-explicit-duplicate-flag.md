@@ -21,6 +21,8 @@ The candidate search gets better recall by using several short term sets instead
 
 The judging model is chosen with the full model-selection procedure before the check is switched on. Until then, the main prompt keeps duplication among its Reject reasons. A rejection of a flag is read from GitHub, not from local state, and the owner undoes a marking by hand. Closing stays the owner's. No questions remain open.
 
+Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): by the owner's decision of 01.12.2026, relayed on #46 (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243) and on #39 (https://github.com/99LevelsUp/codesigliere/issues/39#issuecomment-7337151697), the model is not chosen with the full procedure before the check is switched on. The judge runs with opus at effort high, the check is switched on in the bundle's PR, and every judgement is logged as an observation for the later evaluation (R9). The relations re-check of R23 also asks for the reasons of links that have none (#12's R11).
+
 ### Problem frame
 
 What the repository shows today (main, e4a46fa):
@@ -98,6 +100,11 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
   - Until then, the check is off behind a switch. The same switch also governs the prompt change of R10.
   - The sample contains known duplicate pairs, partial overlaps, unrelated pairs, pairs with vague titles and an outside-text pair with a canary injection.
   - Those of its pairs that exist as issues in the configured repositories also serve the recall reference of R22.
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): R9 follows the owner's decision of 01.12.2026, relayed on #46 (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243) and on #39 (https://github.com/99LevelsUp/codesigliere/issues/39#issuecomment-7337151697). Model selection is a long process of weeks or months and dozens of observations; for now it only collects data, and the analysis and evaluation come later (#68, #79). The owner accepts somewhat higher costs now for judging model quality, and the whole plan ships in one PR without waiting for a model selection. Therefore:
+    - The full procedure of `references/model-selection.md` is no longer a gate before the check is switched on.
+    - The judge runs with a strong model: opus with effort high, the reference config of the procedure above. The check is switched on in the bundle's PR, and its switch still governs R10's prompt change.
+    - Every judge call is logged as an observation in `model-stats.jsonl`, as `references/model-selection.md` prescribes for production runs. Every rejection by the owner that the observation pass records is logged there too, as the outcome of that judgement.
+    - The labelled sample is not built. R22's reference takes known duplicate pairs from GitHub directly (see the note under R22).
 
   (owner, Q5)
 
@@ -162,6 +169,7 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
     - those of R9's labelled pairs (known duplicates and partial overlaps) that exist as issues in the configured repositories. Pairs built only for the model sample, such as the canary-injection pair, are left out;
     - a sample of existing relates-to pairs among open issues of the configured repositories. The links on GitHub are authoritative (`SKILL.md:48`). (agent inference: the existing links were found with today's search, so they favour it. They are a floor, not a full reference.);
     - the three cases #8 reports where today's query returned nothing: ev3-cockpit #60, #90 and #94 (from the second review's reading of #8).
+    - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): with R9's labelled sample gone (see the note under R9), the first source becomes the known duplicate and partial-overlap pairs that exist on GitHub: issues closed as duplicates, and triage records that name a duplicate. The other two sources stay.
   - For each reference pair, the measurement checks whether the search for one issue returns the other. For #8's three cases, it checks whether the search returns their expected related issues. It runs once with today's queries and once with R17's, and the result is one table. The table is recorded on the issue, and its result goes into the hybrid-search pitfall (`SKILL.md:94`).
   - The searches keep the pacing of R17, so the measurement spreads over time. That is calendar time, not work.
   - R17's query builder is enabled only if its recall is at least today's. In that case R23 follows (after #12's fix, see R23). The table is posted on the issue for information, and R23 does not wait for the owner. Otherwise R17 is not enabled and `relations_checked` is not cleared. (agent inference)
@@ -171,6 +179,10 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
   - The clearing happens once per change of the search, not on every run. The state records which search version its marks belong to (detail for planning). A lost `state.json` already starts over (`:1229-1231`), which amounts to the same re-check. That re-check is also safe only after #12's fix.
   - The re-check spreads over cron rounds within the daily cap (`SKILL.md:85`, `:102`). Issues without candidates are marked as checked without a model call (`:1452-1455`).
   - For the same issue, it may share the searches of the backfill (R18), so each issue is searched once. (agent inference: at 10 searches a minute, search is the bottleneck.)
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"; #12's R11, session-settled by #12 Q3): R23 includes #12's R11. In the re-check, an issue's relations run also lists its links whose line is a bare "(linked earlier)" and asks the model for one sentence on what connects each, under #12's R11 rules (listed keys only, nothing linked from the answer, outside text withheld, a per-issue cap). Two statements above are corrected:
+    - "Issues without candidates are marked as checked without a model call": in the pass, an issue with bare link lines gets a model call, and an issue with a saved entry of #12's R7 gets the merge without one (#12's R4). Only an issue with neither keeps the shortcut.
+    - "Relations mode only links and rewrites the related section": relations mode links and merges per key (#12's R1-R3), and in the pass it also asks for the missing reasons.
+  - Note (02.12.2026, the same plan): sharing the searches is built only within one run. The cross-round version is left until search time becomes the bottleneck.
 
 **Earlier issues and re-checks**
 - R18. One slow backfill pass runs over every open leaf triaged before this change.
@@ -218,6 +230,7 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
   - `references/flow.md` step 3 and the script's header describe the check. Step 4 (`references/flow.md:27`) gets R24's rule.
   - `references/model-selection.md` records the measured result.
   - The R16 test result (with the pause and resume times) and the R22 table are recorded on the issue.
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): the description of the relations re-check (R23) in `SKILL.md` includes #12's R11, the asking for the reasons of links that have none (#12's R9). By the owner's decision of 01.12.2026 (see the note under R9), what `references/model-selection.md` records is the judge's model, effort and per-call cap, with a link to that decision, not a model-selection table.
 
 ### Key decisions
 
@@ -270,6 +283,7 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
 - Undoing a marking stays manual (owner, OQ5). GitHub is cited as offering Undo only in the UI, which is not confirmed. R16's test checks it.
 - Closed issues and issues of other repositories are never originals (owner, Q2).
 - Relations, closed and umbrella modes keep their behaviour. Only their candidate search improves (R17), and relations mode runs once more over every triaged issue (R23), after #12's fix.
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): corrected by #12's R11. Relations mode changes by #12's R4, R5, R7 and R11; closed mode keeps its behaviour; umbrellas gain the derived Priority of #46 (#46's R10).
 - All of #8 is in scope: R17, R22 and R23 (owner, OQ2). The fix of #12 itself is #12's scope. #39 only depends on it (R23).
 - No new Next step value or Status option (`SKILL.md:93`). When the agreed flow direction replaces Reject proposed (`SKILL.md:66`), the flag follows whatever Reject routing is current. The renamed columns of #66 (Analyzed, Planned) are accepted by name (R20).
 - The Priority of a flagged duplicate follows #46's rules.
@@ -306,7 +320,9 @@ Assumption: duplicates do occur. The issue cites no incident. The likeliest sour
 - Search test: the query builder yields several queries of at most 5 terms each, stripped as `SKILL.md:94` requires.
 - The R22 table exists on the issue. Its reference holds only pairs that exist on GitHub, including #8's three cases. R17 is enabled only if its recall on the reference is at least today's.
 - R23 clears `relations_checked` only with R17 enabled and #12's fix merged. Before the clearing, a dry-run relations run on an issue whose Related section holds reasons and a "probable duplicate" line keeps them. A dry run after the clearing selects open triaged issues for relations mode again, and a second run does not clear them again.
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): extended by #12's R11. A dry run of the pass on an issue with bare lines shows reasons where the model sees a connection. The dry run adds or removes no link, puts no outside linked issue's body into a trusted batch, and stays within the daily cap.
 - The model-selection table exists and the owner has picked the model (R9).
+  - Note (02.12.2026, plan of bundle #46, `docs/plans/bundle-46.md` "Changes to the origin documents"): replaced, by the owner's decision of 01.12.2026, relayed on #46 (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243) and on #39 (https://github.com/99LevelsUp/codesigliere/issues/39#issuecomment-7337151697), with: the judge's model, effort and per-call cap are recorded in `references/model-selection.md` with a link to the owner's decision, and every production judge call appends an observation line.
 - The R16 test result is recorded on the issue before R15 is switched on, with the pause and resume times. Afterwards the cron job is enabled again, and both throwaway issues are closed as not planned and have no item on the board.
 - `references/flow.md` step 4 carries R24's rule. The closed duplicates of an outside issue can be found from the flag blocks of the linked closed issues, and pairs the owner rejected are not among them.
 - After the closing triage, #8 shows Estimate 5 and an estimate-history row "absorbed into #39".
