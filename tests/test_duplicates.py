@@ -595,7 +595,8 @@ class Switch(DuplicateTest):
         """39-R9: the owner's decision of 01.12.2026 switches the check on; 39-R16's recorded GitHub test and the
         owner's decision of 02.12.2026 switch the bare marking on. The harness pins the check off for the other tests
         and DuplicateTest the marking, so this reads what the script ships."""
-        self.assertEqual(harness.SHIPPED, {"DUPLICATE_CHECK": True, "MARK_DUPLICATES": True})
+        self.assertEqual({k: harness.SHIPPED[k] for k in ("DUPLICATE_CHECK", "MARK_DUPLICATES")},
+                         {"DUPLICATE_CHECK": True, "MARK_DUPLICATES": True})
 
     def test_off_makes_no_pair_call_and_reads_nothing_more(self):
         self.other(3)

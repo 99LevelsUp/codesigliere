@@ -111,7 +111,7 @@ SEARCH_INTERVAL_S = 20
 SEARCH_RESULTS = 8
 # the candidate search (#8, #39): 1 sends the whole title and the body's start, 2 adds short sets of distinctive
 # terms, because hybrid search's word match needs every word of the query and its meaning match alone misses some
-SEARCH_VERSION = 1
+SEARCH_VERSION = 2
 SEARCH_QUERIES = 5             # searches per repository and issue in version 2: version 1's two, then the term sets
 SEARCH_SETS = 3                # term sets per repository and issue
 SET_TERMS = 4                  # terms in a body set; a last one of 1-2 terms gives its first term to the set before

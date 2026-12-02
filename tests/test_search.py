@@ -199,8 +199,9 @@ class Search(SafetyTest):
                 calls, complete = self.search(other, version, fail=lambda n: t.Outage)
                 self.assertEqual((calls, complete), ([], False))
 
-    def test_the_switch_ships_as_today_s_search(self):
-        self.assertEqual(t.SEARCH_VERSION, 1)
+    def test_the_switch_ships_with_the_term_sets(self):
+        # on since 02.12.2026 (owner's decision after 39-R22: version 1 47/65, version 2 51/65)
+        self.assertEqual(harness.SHIPPED["SEARCH_VERSION"], 2)
 
 
 

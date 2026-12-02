@@ -54,10 +54,13 @@ os.makedirs(t.HOME)
 t.load_config.__defaults__ = (t.CONFIG,)
 
 # the switches as the script ships them, before the pin below (a test checks them)
-SHIPPED = {name: getattr(t, name) for name in ("DUPLICATE_CHECK", "MARK_DUPLICATES")}
+SHIPPED = {name: getattr(t, name) for name in ("DUPLICATE_CHECK", "MARK_DUPLICATES", "SEARCH_VERSION")}
 # the duplicate check is off unless a test switches it on, as test_duplicates.DuplicateTest does: while it is on, full
 # triage runs the judge and every round runs the backfill, which tests of the other parts of a round do not expect
 t.DUPLICATE_CHECK = False
+# the search is version 1 unless a test switches it: a fresh state records version 1, so a shipped version 2 would
+# clear every relations mark in each test's first round (the one-time re-check), which other tests do not expect
+t.SEARCH_VERSION = 1
 
 
 class ExternalCall(BaseException):
