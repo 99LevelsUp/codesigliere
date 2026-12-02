@@ -1416,6 +1416,25 @@ class Marking(DuplicateTest):
         self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
         self.assertEqual(self.gh.fields("a#12")["Status"], "Needs decision")
 
+    def test_a_dropped_flag_leaves_the_status_of_a_closed_or_otherwise_flagged_or_rejected_issue(self):
+        """N3: the Status goes back only when the issue is open, its record holds no flag at all and Next step is not
+        Reject: a closed issue, a record that flags another original, or the owner's Next step Reject keep theirs."""
+        flagged_3 = record(t.DUP_FLAGGED + "\n\n- " + t.ref("a#3") + " (open) Parser issue 3")
+        for case in ("closed", "other original", "next step reject"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.interrupted_flag_of_12()
+                issue = self.gh.issue("a#12")
+                if case == "closed":
+                    issue.update(state="CLOSED", reason="NOT_PLANNED", closed_at="2026-11-02T10:00:00Z")
+                elif case == "other original":
+                    issue["comments"][0]["body"] = flagged_3
+                else:
+                    self.on_board("a#12", Status="Reject proposed", **{"Next step": "Reject"})
+                r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+                self.assertNotIn(("field", "a#12", "Status", "Backlog"), r.writes)
+                self.assertEqual((self.gh.fields("a#12")["Status"], r.state["dup_pending"]), ("Reject proposed", {}))
+
     def test_a_dropped_flag_that_did_not_move_the_status_writes_nothing(self):
         self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="Reject proposed"))
         self.search(12)
@@ -1818,6 +1837,29 @@ class Backfill(DuplicateTest):
         r = harness.run_round(self.gh, self.model, judge=self.judge)
         self.assertEqual((self.checks, self.searched(), self.judge.calls), (["a#21"], {21}, []))
         self.assertEqual((sorted(r.state["dup_checked"]), r.state["fails"]), (["a#23", "a#30"], {}))
+        # N1: its calls are known now, so it is passed over without a search and the smaller check behind it runs
+        self.gh.calls.clear()
+        r = self.backfill()
+        self.assertEqual((self.checks, self.searched(), r.state["fails"]), (["a#24"], {24}, {}))
+        self.assertEqual(r.state["dup_calls"], {"a#21": {"calls": 2, "outside": 1}})
+
+    def test_a_round_gives_back_at_most_as_many_slots_as_it_has(self):
+        """N1 within 39-R18's few issues a round: issues whose calls are not known yet are searched in vain at most
+        DUP_BACKFILL_PER_RUN times a round; the next round passes them over."""
+        for n in range(21, 27):
+            self.triaged_with_record(n)
+            self.finds[n] = [29]
+        self.other(29, author="stranger", association="NONE")
+        self.triaged_with_record(27)
+        self.triaged_with_record(30)
+        self.finds[27] = [30]
+        self.seed(checked=["a#29", "a#30"])
+        self.spend(0.0, t.DAILY_USD_OUTSIDE - 0.1)
+        r = self.backfill()
+        self.assertEqual((self.checks, self.judge.calls), ([f"a#{n}" for n in range(21, 27)], []))
+        self.gh.calls.clear()
+        r = self.backfill()
+        self.assertEqual((self.checks, self.searched(), r.state["fails"]), (["a#27"], {27}, {}))
 
     def test_a_whole_check_needs_run_time_for_every_call(self):
         self.triaged_with_record(21)

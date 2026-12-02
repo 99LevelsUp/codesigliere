@@ -1768,7 +1768,6 @@ def pair_up(issue, cands, run, record, rewrite, check):
         return outside(c) if c else me["outside"] or not run.index.get(other, {}).get("author_trusted", True)
 
     def cut(rest):
-        rest = [k for k in rest if k in cands or briefs.get(k, True)]           # not the ones read and gone
         check.cut += len(rest)
         check.cut_outside += sum(map(known_outside, rest))
 
@@ -2535,11 +2534,12 @@ def run_duplicates(run, keys, forced, mirrored):
     the run time left does not hold it and one judge call, and after a check that the day's limit, the run time or an
     outage left incomplete; such a stop is not the issue's failure. An issue whose expected calls (expected_calls) do
     not fit the run time, the daily limit or the outside share is passed over without a search or a slot (F1, N1), and
-    a check stopped only by the outside share gives its slot back; so an issue is searched in vain at most once while
-    its calls are unknown or grew, and those behind it get their turn. A check that completes sets the mark; one that
+    a check stopped only by the outside share gives its slot back, at most DUP_BACKFILL_PER_RUN times a round (39-R18:
+    a few issues a round); so an issue is searched in vain at most once while its calls are unknown or grew, and those
+    behind it get their turn. A check that completes sets the mark; one that
     fails for the issue itself counts as its failure (count_fail, so an issue that keeps failing is quarantined and the
     others get their turn)."""
-    taken = 0
+    taken = given_back = 0
     for key in keys:
         if not forced and taken == DUP_BACKFILL_PER_RUN:
             break
@@ -2599,8 +2599,8 @@ def run_duplicates(run, keys, forced, mirrored):
         if not done and set(problems) & {NO_TIME, NO_MONEY, NO_OUTSIDE_MONEY}:
             run.state["dup_calls"][key] = judge_calls(check)      # no room for them: known before the next search
         run.save()
-        if NO_OUTSIDE_MONEY in problems:
-            taken -= 1                         # no call ran: the slot goes to the next issue (N1)
+        if NO_OUTSIDE_MONEY in problems and given_back < DUP_BACKFILL_PER_RUN:
+            taken, given_back = taken - 1, given_back + 1      # no call ran: the slot goes to the next issue (N1)
         if not done and set(problems) & {NO_TIME, NO_MONEY, CHECK_DOWN}:
             break                              # the run has no room left for another check
 
