@@ -44,6 +44,9 @@ class PriorityIsRequired(unittest.TestCase):
                 self.assertIn("'Priority' lacks the options " + option, notice)
 
     def test_priority_is_read_with_the_other_fields(self):
+        # the fake GitHub answers every field whatever the query asks, so the queries are checked here
+        for query in (t.LIST_Q, t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
+            self.assertIn('priority:fieldValueByName(name:"Priority")', query)
         p = t.Project("o", 1, {"a": {}})
         p.id = "X-PROJECT"
         nodes = [{"id": "I", "project": {"id": "X-PROJECT"}, "priority": {"name": "P2"}}]
