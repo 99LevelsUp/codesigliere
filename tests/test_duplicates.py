@@ -493,6 +493,47 @@ class Budget(DuplicateTest):
         self.assertEqual(stats(), [])
 
 
+class Reads(DuplicateTest):
+    """A failed GitHub read during the check never costs the issue its other writes (39-R8)."""
+
+    def test_a_failed_read_of_the_issue_s_own_comments_leaves_it_not_checked(self):
+        self.other(3)
+        self.search(3)
+        reads = []
+
+        def second_read_of_a10(cmd):          # apply_full reads the record first; the check reads the comments next
+            if any(a.endswith("/issues/10/comments") for a in cmd):
+                reads.append(cmd)
+                return len(reads) == 2
+            return False
+        self.gh.fail("comments", "HTTP 500: Internal Server Error", when=second_read_of_a10)
+        r = self.round()
+        self.assertEqual(self.judge.calls, [])
+        self.assertEqual((r.code, r.state["outage_runs"], r.state["fails"]), (0, 0, {}))
+        self.assertIn("Not checked: reading GitHub for the check failed", self.block())
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+
+    def test_a_failed_read_of_a_candidate_skips_only_its_pair(self):
+        self.other(3)
+        self.other(4)
+        self.search(3, 4)
+        self.gh.fail("comments", "HTTP 500: Internal Server Error", when=lambda cmd: "repos/o/a/issues/3/comments" in cmd)
+        self.round()
+        self.assertEqual([listed(c) for c in self.judge.calls], [[("a#4", "a#10")]])
+        self.assertIn(f"Not checked: reading a#{ZW}3 failed", self.block())
+
+    def test_a_github_outage_during_the_reads_stops_the_check(self):
+        self.other(3)
+        self.other(4)
+        self.search(3, 4)
+        self.gh.fail("comments", "HTTP 502: Bad Gateway", when=lambda cmd: "repos/o/a/issues/3/comments" in cmd)
+        r = self.round()
+        self.assertEqual(self.judge.calls, [])
+        self.assertEqual((r.code, r.state["outage_runs"], r.state["fails"]), (0, 1, {}))
+        self.assertIn(t.CHECK_DOWN, self.block())
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+
+
 class Observations(DuplicateTest):
     def test_each_judge_call_leaves_one_line(self):
         self.judge.verdicts[("a#3", "a#10")] = True

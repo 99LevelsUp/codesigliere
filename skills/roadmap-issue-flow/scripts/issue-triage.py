@@ -1566,6 +1566,9 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True):
             log(f"duplicate check: outage: {e}")
             run.outages.append(("duplicate check", e))
         check.fail(CHECK_DOWN)
+    except RuntimeError as e:
+        log(f"{issue['key']}: reading GitHub for the duplicate check failed: {e}")
+        check.fail("reading GitHub for the check failed")
     return check
 
 
