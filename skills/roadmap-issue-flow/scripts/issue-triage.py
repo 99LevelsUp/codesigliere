@@ -25,8 +25,8 @@ Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
              issue gets one relations run with the new search; from version 2 on, that run also asks the model
              for the reasons of links whose line has none.
   duplicates the duplicate check alone, while DUPLICATE_CHECK is on: a slow backfill of a few triaged leaves
-             a run whose check never completed, and --only repo#N --mode duplicates for the closing triage
-             after a brainstorm.
+             a run whose check never completed, and --only repo#N --mode duplicates, the hook for the closing
+             triage after a brainstorm (#70, not built yet).
 Related issues are GitHub "relates to" links. Candidates come from GitHub hybrid issue search, the
 other sub-issues of the same parent and issues mentioned by the owner or collaborators; the model
 only picks among them, any number.
