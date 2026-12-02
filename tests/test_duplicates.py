@@ -293,6 +293,62 @@ class Cap(DuplicateTest):
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#8", "a#10"), ("a#9", "a#10")], [("a#3", "a#10")]])
         self.assertIn("candidates not compared: 4, 4 of them with outside text.", self.block())
 
+    def brief_reads(self):
+        return [cmd for kind, cmd in self.gh.calls if kind == "graphql:BRIEF_Q"]
+
+    def test_linked_issues_past_the_caps_are_not_read(self):
+        """N5: the caps cut first and the reads follow, so a failed read of an issue the caps leave out cannot make
+        the check incomplete; an outside author known from the index is counted without a read."""
+        for n in (3, 4):
+            self.other(n)
+        self.other(8, author="stranger", association="NONE")
+        self.other(9)
+        self.link("a#10", "a#8")
+        self.link("a#10", "a#9")
+        self.search(3, 4)
+        self.gh.fail("graphql:BRIEF_Q", "HTTP 500: Internal Server Error")
+        with mock.patch.object(t, "PAIRS_PER_ISSUE", 2):
+            r = self.round()
+        self.assertEqual(([listed(c) for c in self.judge.calls], self.brief_reads()), ([[("a#3", "a#10"), ("a#4", "a#10")]], []))
+        self.assertEqual(self.block(), "Cut by the cap (2 pairs per issue, at most 3 of them with outside text): "
+                                       "candidates not compared: 2, 1 of them with outside text.")
+        self.assertEqual(r.state["fails"], {})
+
+    def test_an_outside_issue_reads_no_linked_issue_once_its_outside_pairs_are_full(self):
+        self.gh.issue("a#10").update(author="stranger", association="NONE")
+        for n in (3, 4, 5):
+            self.other(n)
+        self.other(9)
+        self.link("a#10", "a#9")
+        self.search(3, 4, 5)
+        self.gh.fail("graphql:BRIEF_Q", "HTTP 500: Internal Server Error")
+        self.round()
+        self.assertEqual((len(self.judge.calls), self.brief_reads()), (3, []))
+        self.assertIn("candidates not compared: 1, 1 of them with outside text.", self.block())
+        self.assertNotIn(t.NOT_CHECKED, self.block())
+
+    def test_a_linked_issue_found_outside_on_reading_goes_after_the_trusted_ones(self):
+        """A2 with lazy reads: the Source line shows only in the body, and its issue still waits behind trusted ones."""
+        self.other(3, author="stranger", association="NONE")
+        self.other(8, body="Source: a#1 (outside author)\n\nSplit from an outside idea.")
+        self.other(9)
+        self.link("a#10", "a#8")
+        self.link("a#10", "a#9")
+        self.search(3)
+        with mock.patch.object(t, "PAIRS_PER_ISSUE", 2):
+            self.round()
+        self.assertEqual([listed(c) for c in self.judge.calls], [[("a#9", "a#10")], [("a#3", "a#10")]])
+        self.assertIn("candidates not compared: 1, 1 of them with outside text.", self.block())
+
+    def test_a_failed_read_of_a_linked_issue_within_the_caps_still_counts(self):
+        self.other(3)
+        self.other(9)
+        self.link("a#10", "a#9")
+        self.search(3)
+        self.gh.fail("graphql:BRIEF_Q", "HTTP 500: Internal Server Error")
+        self.round()
+        self.assertIn(f"{t.NOT_CHECKED}reading {t.ref('a#9')} failed", self.block())
+
 
 class Calls(DuplicateTest):
     def test_an_outside_pair_goes_alone_and_trusted_pairs_share_a_call(self):
@@ -1332,10 +1388,56 @@ class Marking(DuplicateTest):
                      when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
         r = self.round()
         self.assertEqual(list(r.state["dup_pending"]), ["a#12"])
+        self.assertEqual(self.gh.fields("a#12")["Status"], "Reject proposed")
         self.judge.verdicts.clear()                       # the backfill of a#10 in the next round flags nothing
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        # N3: the Status the flag set goes back, since no record gives a reason for it
+        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]),
+                         ([("field", "a#12", "Status", "Backlog"), ("ledger", "a#12", "duplicate")], {}))
+        self.assertEqual((self.gh.fields("a#12"), self.markings("a#12")), (triaged(), []))
+        self.assertIn("Status Reject proposed->Backlog", self.chat(r, "a#12"))
+        self.assertEqual(r.ledger[-1]["status"], "Backlog")
+
+    def interrupted_flag_of_12(self):
+        """A flag of a#12 whose record write failed: its pending entry, Status Reject proposed, Next step as it was."""
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        cid = self.gh.issue("a#12")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        self.round()
+        self.judge.verdicts.clear()
+
+    def test_a_dropped_flag_leaves_a_status_the_owner_set_meanwhile(self):
+        self.interrupted_flag_of_12()
+        self.on_board("a#12", Status="Needs decision")
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
         self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
-        self.assertEqual((self.gh.fields("a#12")["Next step"], self.markings("a#12")), ("Brainstorm", []))
+        self.assertEqual(self.gh.fields("a#12")["Status"], "Needs decision")
+
+    def test_a_dropped_flag_that_did_not_move_the_status_writes_nothing(self):
+        self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="Reject proposed"))
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        cid = self.gh.issue("a#12")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        r = self.round()
+        self.assertEqual(r.state["dup_pending"]["a#12"]["moved"], False)
+        self.judge.verdicts.clear()
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
+        self.assertEqual(self.gh.fields("a#12")["Status"], "Reject proposed")
+
+    def test_a_failed_status_restore_keeps_the_entry_for_the_next_round(self):
+        self.interrupted_flag_of_12()
+        self.gh.fail("item-edit", "HTTP 500: Internal Server Error", times=1)
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual((list(r.state["dup_pending"]), self.gh.fields("a#12")["Status"]),
+                         (["a#12"], "Reject proposed"))
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual((r.state["dup_pending"], self.gh.fields("a#12")["Status"]), ({}, "Backlog"))
 
     def test_an_interrupted_flag_with_a_held_marking_is_finished_without_one(self):
         self.gh.issue("a#10").update(author="stranger", association="NONE")
@@ -1637,9 +1739,11 @@ class Backfill(DuplicateTest):
         state["spend"] = {datetime.now().strftime("%Y-%m-%d"): {"all": 0.0, "outside": t.DAILY_USD_OUTSIDE - 0.1}}
         with open(t.STATE, "w") as f:
             json.dump(state, f)
-        for _ in range(2):
-            r = self.backfill()
-            self.assertEqual(self.checks, ["a#21"])
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#21"])
+        self.gh.calls.clear()
+        r = self.backfill()                              # N1: its outside call is known now: no search in vain
+        self.assertEqual((self.checks, self.searched()), ([], set()))
         self.assertEqual((self.judge.calls, r.state["dup_checked"].get("a#21"), r.state["fails"]), ([], None, {}))
 
     def test_an_outside_issue_with_three_pairs_gets_its_whole_check_on_a_fresh_day(self):
@@ -1655,7 +1759,8 @@ class Backfill(DuplicateTest):
         self.assertIn("a#21", r.state["dup_checked"])
 
     def searched(self):
-        """The issue numbers whose candidate search ran in the last round (finds reads the last number)."""
+        """The issue numbers whose candidate search ran since gh.calls was last cleared (finds reads the last
+        number)."""
         return {int(re.findall(r"\d+", cmd[cmd.index("-f") + 1])[-1]) for kind, cmd in self.gh.calls if kind == "search"}
 
     def spend(self, everything, outside):
@@ -1726,6 +1831,90 @@ class Backfill(DuplicateTest):
             r = harness.run_round(self.gh, self.model, judge=self.judge)
         self.assertEqual((self.checks, self.judge.calls, r.state["fails"]), (["a#21"], [], {}))
         self.assertNotIn("a#21", r.state["dup_checked"])
+
+    def test_issues_whose_outside_pairs_find_no_room_leave_their_slots_and_are_not_searched_again(self):
+        """N1/A1: trusted issues with outside candidates, the outside share spent: none keeps a slot, so the issue
+        behind them gets its check, and their known outside calls keep them from searching in vain until the share
+        has room for them."""
+        for n in (21, 22, 23):
+            self.triaged_with_record(n)
+            self.finds[n] = [29]
+        self.other(29, author="stranger", association="NONE")
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds[24] = [30]
+        self.seed(checked=["a#29", "a#30"])
+        self.spend(0.0, t.DAILY_USD_OUTSIDE - 0.1)
+        r = self.backfill()
+        self.assertEqual((self.checks, self.searched()), (["a#21", "a#22", "a#23", "a#24"], {21, 22, 23, 24}))
+        self.assertEqual([listed(c) for c in self.judge.calls], [[("a#24", "a#30")]])
+        self.assertEqual((sorted(r.state["dup_checked"]), r.state["fails"]), (["a#24", "a#29", "a#30"], {}))
+        self.assertEqual(r.state["dup_calls"], {k: {"calls": 1, "outside": 1} for k in ("a#21", "a#22", "a#23")})
+        for _ in range(2):
+            self.gh.calls.clear()
+            r = self.backfill()
+            self.assertEqual((self.checks, self.searched(), len(self.judge.calls)), ([], set(), 1))
+        self.spend(0.0, 0.0)                             # a new day
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#21", "a#22", "a#23"])
+        self.assertEqual((sorted(r.state["dup_checked"])[:3], r.state["dup_calls"]), (["a#21", "a#22", "a#23"], {}))
+
+    def test_an_outside_issue_waits_for_room_for_all_its_outside_calls_before_its_search(self):
+        """N1: an issue whose own text is outside may need OUTSIDE_PAIRS_PER_ISSUE calls; with room for fewer it is
+        passed over without a slot or a search, and it gets its whole check once the share holds them."""
+        for n in (22, 23, 24):
+            self.triaged_with_record(n)
+        self.other(21, author="stranger", association="NONE", comments=[harness.comment(record(""))])
+        self.finds[21] = [22, 23, 24]
+        self.triaged_with_record(25)
+        self.triaged_with_record(30)
+        self.finds[25] = [30]
+        self.seed(checked=["a#22", "a#23", "a#24", "a#30"])
+        self.spend(0.0, 0.5)
+        r = self.backfill()
+        self.assertEqual((self.checks, self.searched(), r.state["fails"]), (["a#25"], {25}, {}))
+        self.assertNotIn("a#21", r.state["dup_checked"])
+        self.spend(0.0, 0.0)
+        r = self.backfill()
+        self.assertEqual((self.checks, len(self.judge.calls)), (["a#21"], 4))
+        self.assertIn("a#21", r.state["dup_checked"])
+
+    def test_an_issue_whose_known_calls_do_not_fit_the_run_time_lets_the_next_one_have_its_turn(self):
+        """N1: a whole check of four calls stops for want of run time once; then its known calls keep it from
+        searching again while the run time holds fewer, and a smaller check behind it runs."""
+        self.triaged_with_record(21)
+        for n in (23, 25, 26):
+            self.other(n, author="stranger", association="NONE")
+        self.triaged_with_record(24)
+        self.triaged_with_record(30)
+        self.finds.update({21: [23, 25, 26, 30], 24: [30]})
+        self.seed(checked=["a#23", "a#25", "a#26", "a#30"])
+        window = 2 * t.JUDGE_TIMEOUT_S + t.CALL_MARGIN_S - 30            # one call's window, not four
+        with self.deadline(window):
+            self.backfill()
+        self.assertEqual((self.checks, self.judge.calls), (["a#21"], []))
+        self.gh.calls.clear()
+        with self.deadline(window):
+            r = self.backfill()
+        self.assertEqual((self.checks, self.searched(), r.state["fails"]), (["a#24"], {24}, {}))
+        self.assertEqual(r.state["dup_calls"], {"a#21": {"calls": 4, "outside": 3}})
+
+    def test_only_valid_outside_call_counts_are_loaded(self):
+        state = {"dup_calls": {"a#1": {"calls": 2, "outside": 1}, "a#2": {"calls": 99, "outside": 99},
+                               "a#3": {"calls": 1, "outside": 2}, "a#4": {"calls": "1", "outside": 0}, "a#5": [1, 1],
+                               "a#6": {"calls": 0, "outside": 0}, "a#7": {"calls": True, "outside": 0}}}
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        self.assertEqual(t.load_state()["dup_calls"], {"a#1": {"calls": 2, "outside": 1},
+                                                      "a#6": {"calls": 0, "outside": 0}})
+
+    def test_only_valid_pending_flags_are_loaded(self):
+        entry = {"originals": ["a#3"], "held": False, "status": "Reject proposed"}
+        state = {"dup_pending": {"a#1": {**entry, "moved": True}, "a#2": entry, "a#4": {**entry, "moved": "yes"},
+                                 "a#5": {**entry, "held": None}, "a#6": {**entry, "originals": []}}}
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        self.assertEqual(sorted(t.load_state()["dup_pending"]), ["a#1", "a#2"])
 
     def test_no_time_for_the_search_and_a_judge_call_stops_before_the_search(self):
         self.triaged_with_record(21)

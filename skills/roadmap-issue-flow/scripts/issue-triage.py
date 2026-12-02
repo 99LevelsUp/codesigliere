@@ -1723,9 +1723,12 @@ class DupCheck:
 def pair_up(issue, cands, run, record, rewrite, check):
     """Fills check with the issue's pairs (39-R2 to R6, R20): its candidates and its linked issues, open and in its
     repository, those without outside text first (A2), until PAIRS_PER_ISSUE, of them at most OUTSIDE_PAIRS_PER_ISSUE
-    with outside text. A pair named in the other issue's triage record is skipped, and one named in the issue's own
-    record unless this run replaces that record and the owner did not reject the pair (C6, the rejections in
-    check.carried); a pair the owner rejects in his own words is skipped and kept in check.rejected (C7)."""
+    with outside text. The caps cut before the reads: a linked issue is read only when its turn comes with room left,
+    so a failed read of one they leave out does not make the check incomplete (N5); one left out unread counts as
+    outside text when the index names an outside author. A pair named in the other issue's triage record is skipped,
+    and one named in the issue's own record unless this run replaces that record and the owner did not reject the pair
+    (C6, the rejections in check.carried); a pair the owner rejects in his own words is skipped and kept in
+    check.rejected (C7)."""
     key, repo, owner = issue["key"], issue["repo"], proj(issue).owner
     mine = run.thread(key)
     my_words = owner_words(mine, owner)
@@ -1735,32 +1738,40 @@ def pair_up(issue, cands, run, record, rewrite, check):
     linked = sorted(issue["related"] - set(cands), key=lambda k: int(k.partition("#")[2]))
     order = [k for k in [*cands, *linked]
              if k != key and k.partition("#")[0] == repo and run.index.get(k, {}).get("open", True)]
-    found = []
-    for other in order:
-        try:
-            c = cands.get(other) or brief_issue(other)
-        except Outage:
-            raise
-        except RuntimeError as e:
-            log(f"{key}: reading {other} for the duplicate check failed: {e}")
-            check.fail(f"reading {ref(other)} failed")
-            continue
-        if c:
-            found.append(c)
+    briefs = {}
+
+    def entry(other):
+        """other's candidate entry; a linked issue is read here, so only when its turn comes with room left in the
+        caps (N5): None when it is gone or its read failed."""
+        if other in cands:
+            return cands[other]
+        if other not in briefs:
+            try:
+                briefs[other] = brief_issue(other)
+            except Outage:
+                raise
+            except RuntimeError as e:
+                log(f"{key}: reading {other} for the duplicate check failed: {e}")
+                check.fail(f"reading {ref(other)} failed")
+                briefs[other] = None
+        return briefs[other]
 
     def outside(c):
         return me["outside"] or outside_text(c["outside"], c["body"])
-    found.sort(key=outside)                          # stable: the trusted ones first, each group in its order
-    outside_left = OUTSIDE_PAIRS_PER_ISSUE
-    for i, c in enumerate(found):
-        if len(check.pairs) == PAIRS_PER_ISSUE:
-            check.cut += len(found) - i
-            check.cut_outside += sum(map(outside, found[i:]))
-            break
-        if outside(c) and not outside_left:
-            check.cut += 1
-            check.cut_outside += 1
-            continue
+
+    def known_outside(other):
+        """Whether other is known to hold outside text without reading it: its entry says so, or the index names an
+        outside author."""
+        c = cands.get(other) or briefs.get(other)
+        return outside(c) if c else me["outside"] or not run.index.get(other, {}).get("author_trusted", True)
+
+    def cut(rest):
+        rest = [k for k in rest if k in cands or briefs.get(k, True)]           # not the ones read and gone
+        check.cut += len(rest)
+        check.cut_outside += sum(map(known_outside, rest))
+
+    def pair_with(c):
+        """Pairs the issue with c unless a rule above skips it; whether a pair was added."""
         other = c["key"]
         try:
             theirs = run.thread(other) if c["state"] == "open" else None
@@ -1769,16 +1780,16 @@ def pair_up(issue, cands, run, record, rewrite, check):
         except RuntimeError as e:
             log(f"{key}: reading {other} for the duplicate check failed: {e}")
             check.fail(f"reading {ref(other)} failed")
-            continue
+            return False
         if theirs is None:
-            continue
+            return False
         their_words = owner_words(theirs, owner)
         if says_not_duplicate(my_words, repo, other) or says_not_duplicate(their_words, repo, key):
             check.rejected.append(c)
-            continue
+            return False
         record_ = newest_record(theirs, TRIAGE_MARK)
         if other in named or key in dup_named(record_ and record_[1]):
-            continue
+            return False
         side = pair_side(c, run.index.get(other, {}).get("status"), theirs)
         original, duplicate, only_reported = orient(me, side)
         words = [w for w in my_words if other in mention_keys(w, repo)]
@@ -1786,7 +1797,30 @@ def pair_up(issue, cands, run, record, rewrite, check):
         check.pairs.append(dict(id=len(check.pairs) + 1, original=original, duplicate=duplicate,
                                 only_reported=only_reported, outside=me["outside"] or side["outside"], words=words,
                                 verdict=None, their_record=record_ and record_[1]))
-        outside_left -= check.pairs[-1]["outside"]
+        return True
+
+    # the trusted ones first, each group in its order (A2): one known to be outside, or found so on reading, waits
+    later = []
+    for i, other in enumerate(order):
+        if len(check.pairs) == PAIRS_PER_ISSUE:
+            cut(later + order[i:])
+            return
+        if known_outside(other):
+            later.append(other)
+            continue
+        c = entry(other)
+        if c and outside(c):
+            later.append(other)
+        elif c:
+            pair_with(c)
+    outside_left = OUTSIDE_PAIRS_PER_ISSUE
+    for i, other in enumerate(later):
+        if len(check.pairs) == PAIRS_PER_ISSUE or not outside_left:
+            cut(later[i:])
+            return
+        c = entry(other)
+        if c:
+            outside_left -= pair_with(c)
 
 
 def judge_answers(answers, ids):
@@ -1835,6 +1869,18 @@ def no_money(run, trusted_usd, outside_usd):
     return NO_OUTSIDE_MONEY if outside_usd and run.over_limit(True, outside_usd) else None
 
 
+def judge_calls(check):
+    """The judge calls check's pairs take, as {"calls": all of them, "outside": those with outside text}: the trusted
+    pairs share one call, each pair with outside text has its own (judge_pairs)."""
+    outside = sum(p["outside"] for p in check.pairs)
+    return dict(calls=outside + (len(check.pairs) > outside), outside=outside)
+
+
+def whole_check_short(run, calls):
+    """Why the day's spend leaves no room for a whole check of calls (judge_calls), or None."""
+    return no_money(run, (calls["calls"] - calls["outside"]) * JUDGE_CALL_USD, calls["outside"] * JUDGE_OUTSIDE_CALL_USD)
+
+
 def judge_pairs(issue, check, run, whole=False):
     """Judges check's pairs: the trusted ones together, each one with outside text alone (39-R7). Before each call the
     run budget and the worst case of its cost (judge_cap) are checked; a call that cannot run, fails or leaves a pair
@@ -1843,8 +1889,7 @@ def judge_pairs(issue, check, run, whole=False):
     An outage propagates, after the call's observation line."""
     trusted = [p for p in check.pairs if not p["outside"]]
     calls = ([trusted] if trusted else []) + [[p] for p in check.pairs if p["outside"]]
-    outside_calls = len(calls) - bool(trusted)
-    why = whole and calls and no_money(run, bool(trusted) * JUDGE_CALL_USD, outside_calls * JUDGE_OUTSIDE_CALL_USD)
+    why = whole and calls and whole_check_short(run, judge_calls(check))
     if whole and calls and not judge_fits(len(calls)):
         why = NO_TIME
     if why:
@@ -2062,10 +2107,11 @@ def flag_in_record(pairs, run):
     changes = []
     link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
                  run, changes)
-    if (s["status"] or BACKLOG) == BACKLOG:
+    moved = (s["status"] or BACKLOG) == BACKLOG
+    if moved:
         set_status(s, REJECT_PROPOSED, run.dry, changes)
     pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])),
-                   status=s["status"])
+                   status=s["status"], moved=moved)
     if run.dry:
         save_dry(s, body)
         mark_or_hold(s, pairs[0], run, changes)
@@ -2102,13 +2148,25 @@ def finish_flag(s, pending, run, changes):
     run.save()
 
 
+def unflag_status(s, run):
+    """Status Reject proposed -> Backlog for a flag whose record was never written (N3): without it no record would
+    give a reason for the rejection, and the observation pass would never see the issue. Then the ledger and the
+    report."""
+    changes = []
+    set_status(s, BACKLOG, False, changes, " (an interrupted duplicate flag dropped: its record does not hold it)")
+    write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
+                      status=s["status"], next_step=s["next_step"]), changes)
+    run.report.append(f"{s['key']} [duplicate] {plain(s['title'])}: {'; '.join(changes)}")
+
+
 def finish_flags(run):
     """F2: the flags whose record was written in an earlier round but whose later writes failed (state's
     dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger and Next step
-    Reject. An entry goes without writes when the issue closed or its record does not flag it with the same original
-    (the record write failed or the owner edited it); when the owner changed its Status meanwhile, the observation
-    pass takes it (dup_flags), which records a rejection. A failed read or write waits for the next round; a dry run
-    leaves the entries alone."""
+    Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
+    original (the record write failed or the owner edited it); when its record holds no flag at all and the Status is
+    still the Reject proposed that this flag set, that Status goes back to Backlog first (unflag_status, N3). When the
+    owner changed its Status meanwhile, the observation pass takes it (dup_flags), which records a rejection. A failed
+    read or write waits for the next round; a dry run leaves the entries alone."""
     pending = run.state["dup_pending"]
     for key, entry in list(pending.items()) if not run.dry else ():
         repo, _, n = key.partition("#")
@@ -2118,6 +2176,9 @@ def finish_flags(run):
             flagged = [line_key(x[2:]) for label, lines in dup_groups(found and found[1]) if label == DUP_FLAGGED
                        for x in lines]
             if not (s["open"] and flagged[:1] == entry["originals"][:1]):
+                if s["open"] and not flagged and entry.get("moved") and s["next_step"] != "Reject" and \
+                        s["status"] == entry["status"] == REJECT_PROPOSED:
+                    unflag_status(s, run)
                 log(f"{key}: an interrupted flag dropped: the issue is closed or its record does not hold the flag")
                 pending.pop(key)
                 run.save()
@@ -2343,12 +2404,13 @@ def flag_others(key, pairs, run, changes):
 
 
 def dup_mark(run, key, done):
-    """Sets or clears the issue's dup_checked mark: set only when its duplicate check completed (C16); never in a dry
-    run."""
+    """Sets or clears the issue's dup_checked mark: set only when its duplicate check completed (C16), which drops its
+    expected judge calls (dup_calls); never in a dry run."""
     if run.dry:
         return
     if done:
         run.state["dup_checked"][key] = now_iso()
+        run.state["dup_calls"].pop(key, None)
     else:
         run.state["dup_checked"].pop(key, None)
 
@@ -2399,8 +2461,8 @@ def check_only(issue, cands, complete, run):
     record (report_in_record). Its own record is otherwise left as it is, also when the check did not complete: that
     record never claimed a check (C16); a completed check removes a note of an incomplete one (drop_not_checked). An
     incomplete candidate search counts as an incomplete check, and the judge runs for all pairs or none, so an issue
-    that stays due is not paid for twice. Returns (whether the check completed and every flag went through, its
-    problems, whether it found anything); raises on a failed read or write of the issue itself."""
+    that stays due is not paid for twice. Returns (whether the check completed and every flag went through, the check
+    (DupCheck), whether it found anything); raises on a failed read or write of the issue itself."""
     key = issue["key"]
     found = find_comment(issue, TRIAGE_MARK)
     check = duplicate_check(issue, cands, run, found and found[1], rewrite=False, whole=True)
@@ -2422,7 +2484,7 @@ def check_only(issue, cands, complete, run):
     done = not check.problems and flagged_all
     if done:
         drop_not_checked(issue, run)
-    return done, check.problems, bool(flagged or theirs or reported)
+    return done, check, bool(flagged or theirs or reported)
 
 
 def drop_not_checked(issue, run):
@@ -2450,6 +2512,18 @@ def dup_due(s, state):
             and s["key"] not in state["dup_checked"])
 
 
+def expected_calls(issue, state):
+    """The judge calls an issue's whole check takes (judge_calls), as far as they are known before its search (N1):
+    those of its last check that found no room for them (state's dup_calls); else, when its own text is outside (then
+    every pair is), OUTSIDE_PAIRS_PER_ISSUE calls with outside text; else one trusted call."""
+    known = state["dup_calls"].get(issue["key"])
+    if known:
+        return known
+    if outside_text(not issue["author_trusted"], issue["body"]):
+        return dict(calls=OUTSIDE_PAIRS_PER_ISSUE, outside=OUTSIDE_PAIRS_PER_ISSUE)
+    return dict(calls=1, outside=0)
+
+
 def run_duplicates(run, keys, forced, mirrored):
     """The duplicate checks without the main model, after the round's other work. The backfill (forced False): keys are
     the due issues in creation order, and at most DUP_BACKFILL_PER_RUN of those still due when loaded are checked.
@@ -2457,10 +2531,12 @@ def run_duplicates(run, keys, forced, mirrored):
     refreshed once before the first check unless the round has done so. It stops before an issue when the run time or
     the day's cost leaves no room for a judge call or an outage stopped the check or the search, before the search when
     the run time left does not hold it and one judge call, and after a check that the day's limit, the run time or an
-    outage left incomplete; such a stop is not the issue's failure. An issue whose own text is outside is passed over
-    without a search or a slot while the outside share has no room for one call (F1). A check that completes sets the
-    mark; one that fails for the issue itself counts as its failure (count_fail, so an issue that keeps failing is
-    quarantined and the others get their turn)."""
+    outage left incomplete; such a stop is not the issue's failure. An issue whose expected calls (expected_calls) do
+    not fit the run time, the daily limit or the outside share is passed over without a search or a slot (F1, N1), and
+    a check stopped only by the outside share gives its slot back; so an issue is searched in vain at most once while
+    its calls are unknown or grew, and those behind it get their turn. A check that completes sets the mark; one that
+    fails for the issue itself counts as its failure (count_fail, so an issue that keeps failing is quarantined and the
+    others get their turn)."""
     taken = 0
     for key in keys:
         if not forced and taken == DUP_BACKFILL_PER_RUN:
@@ -2477,15 +2553,17 @@ def run_duplicates(run, keys, forced, mirrored):
                 continue
             if not forced and not dup_due(issue, run.state):
                 continue                       # changed since the round began
-            if not judge_fits(seconds=search_seconds(issue)):
+            seconds = search_seconds(issue)
+            if not judge_fits(seconds=seconds):
                 if forced:
                     run.notices.append(f"--only {key}: no room left in this run for the duplicate check")
                 break                          # no time for the search and one call: nothing searched in vain
-            if outside_text(not issue["author_trusted"], issue["body"]) and \
-                    run.over_limit(True, JUDGE_OUTSIDE_CALL_USD):
+            calls = expected_calls(issue, run.state)
+            why = NO_TIME if not judge_fits(calls["calls"], seconds) else whole_check_short(run, calls)
+            if why:
                 if forced:
-                    run.notices.append(f"--only {key}: the duplicate check found no room in the outside share today")
-                continue                       # every pair would be outside: no slot, no search; the others go on
+                    run.notices.append(f"--only {key}: no room for the whole duplicate check: {why}")
+                continue                       # no slot and no search in vain (N1); the others go on
             taken += 1
             if not mirrored:                   # spec_text reads the committed analyses; a failure ends the checks
                 try:
@@ -2494,7 +2572,8 @@ def run_duplicates(run, keys, forced, mirrored):
                     raise Outage(f"refreshing the mirrors failed: {e}") from e
                 mirrored = True
             cands, complete = run.candidates(issue)
-            done, problems, found = check_only(issue, cands, complete, run)
+            done, check, found = check_only(issue, cands, complete, run)
+            problems = check.problems
         except Outage as e:
             log(f"duplicate check of {key}: outage: {e}")
             run.outages.append(("duplicate check", e))
@@ -2515,7 +2594,11 @@ def run_duplicates(run, keys, forced, mirrored):
             run.notices.append(f"--only {key}: the duplicate check did not complete: {'; '.join(problems)}")
         elif not set(problems) <= set(RUN_WIDE):
             count_fail(run.state, key, f"the duplicate check did not complete: {'; '.join(problems)}", run.notices)
+        if not done and set(problems) & {NO_TIME, NO_MONEY, NO_OUTSIDE_MONEY}:
+            run.state["dup_calls"][key] = judge_calls(check)      # no room for them: known before the next search
         run.save()
+        if NO_OUTSIDE_MONEY in problems:
+            taken -= 1                         # no call ran: the slot goes to the next issue (N1)
         if not done and set(problems) & {NO_TIME, NO_MONEY, CHECK_DOWN}:
             break                              # the run has no room left for another check
 
@@ -2937,9 +3020,16 @@ def load_state():
     state["dup_pending"] = {k: v for k, v in _items(state.get("dup_pending"))
                             if isinstance(v, dict) and isinstance(v.get("originals"), list) and v["originals"]
                             and all(isinstance(x, str) for x in v["originals"]) and isinstance(v.get("held"), bool)
-                            and (v.get("status") is None or isinstance(v.get("status"), str))}
+                            and (v.get("status") is None or isinstance(v.get("status"), str))
+                            and isinstance(v.get("moved", False), bool)}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
+    # the judge calls of the issues whose last check found no room for them (judge_calls), so the backfill does not
+    # search them again in vain (N1); an entry the caps cannot have made is dropped
+    def calls_ok(v):
+        return (isinstance(v, dict) and set(v) == {"calls", "outside"} and all(type(x) is int for x in v.values())
+                and 0 <= v["outside"] <= OUTSIDE_PAIRS_PER_ISSUE and v["outside"] <= v["calls"] <= v["outside"] + 1)
+    state["dup_calls"] = {k: v for k, v in _items(state.get("dup_calls")) if calls_ok(v)}
     # the candidate search that relations_checked belongs to (SEARCH_VERSION; absent or unreadable: 1), and the issues
     # whose relations run of the re-check asked for the reasons of links without one, by that version (12-R11)
     v = state.get("search_version")
