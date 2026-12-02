@@ -718,6 +718,31 @@ class OtherIssues(DuplicateTest):
         self.assertEqual([w for w in r.writes if "a#13" in w], [])                   # without a record: untouched
         self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
 
+    def test_an_outside_original_leaves_only_script_text_in_the_trusted_candidate_s_record(self):
+        self.gh.issue("a#10").update(author="stranger", association="NONE")
+        rejected = "- " + t.ref("a#5") + " (open) Parser issue 5: the owner says it is not a duplicate"
+        self.other(12, comments=[harness.comment(record(t.DUP_REJECTED + "\n\n" + rejected))])
+        self.search(12)
+        self.judge.answers = lambda pairs: [{"id": i, "duplicate": True, "reason": "Same parser crash text.",
+                                             "additions": ["a log file"]} for i, a, b in pairs]
+        r = self.round()
+        self.assertEqual(self.block("a#12"), t.DUP_FLAGGED + "\n\n" + flag_line(
+            "a#10", "Parser drops comments", "yes", "open, outside author") + "\n\n" + t.DUP_REJECTED + "\n\n" + rejected)
+        self.assertNotIn("Same parser crash", self.gh.comment("a#12", t.TRIAGE_MARK))
+        self.assertNotIn("a log file", self.gh.comment("a#12", t.TRIAGE_MARK))
+        self.assertIn("Same parser crash", self.chat(r, "a#12"))
+        self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {"a#10": False, "a#5": True})
+
+    def test_a_failure_on_the_other_issue_never_costs_the_checked_issue_its_bookkeeping(self):
+        self.triaged_with_record(12)
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        cid = self.gh.issue("a#12")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        r = self.round()
+        self.assertEqual((self.gh.fields("a#10")["Next step"], r.state["fails"], r.state["dup_flags"]), ("Brainstorm", {}, {}))
+        self.assertIn(f"flagging {t.ref('a#12')} as a probable duplicate failed", self.chat(r))
+
     def test_a_candidate_already_flagged_is_left_alone(self):
         self.other(12, comments=[harness.comment(record(t.DUP_FLAGGED + "\n\n" + flag_line("a#5", "Parser issue 5")))],
                    fields=triaged(Status="Reject proposed", **{"Next step": "Reject"}))
