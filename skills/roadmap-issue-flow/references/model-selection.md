@@ -101,6 +101,20 @@ duration, turns, returned estimate, question count, and the review result
 (wrong claims, P1/P2/P3, question quality, usefulness, reviewer). Comparison
 runs are what tell the two error kinds apart, so keep doing them on new
 estimate ranges.
+- The Estimate alone does not predict difficulty: a small issue whose work
+  traces code flow across states drew more wrong code claims than a large
+  text-only one. Rate depth (texts/config; one function's logic; flow across
+  parts and states) and risk (untrusted text, GitHub/persistent writes,
+  irreversible or public actions) too, each by its own narrow rater.
+- Until the formulas rest on data (owner's decision): demanding steps
+  (ideation, brainstorm, plan, review, implementation) run on Opus (high;
+  max for large or deep+risky work); a model error there costs hours, the
+  model a few dollars. Selection is a long data-collection process (weeks,
+  dozens of observations) that never gates a bundle; the owner accepts extra
+  cost for judging model quality. Log rating inputs and outcomes (review P1s,
+  owner corrections, retries) with every run.
+- Never count an environment failure (missing tool, auth, quota) as a model
+  failure in the stats or as a reason to escalate the model.
 - Quota: `claude -p` runs on the owner's claude.ai subscription, shared with the
   triage cron and his own Claude Code sessions. Several opus xhigh/max runs in
   parallel exhaust the 5-hour limit (the run then "succeeds" with `is_error` and

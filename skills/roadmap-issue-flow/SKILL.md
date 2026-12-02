@@ -249,6 +249,10 @@ Debug -> ce-debug). For ce-brainstorm in Hermes:
    `~/.hermes/scripts/issue-triage.py` via importlib, `configure(CONFIG, state,
    [])`, `list_index()`, `load_issue(repo, n, lean=True)["related"]`) instead of
    hand-written GraphQL.
+8. Complete bundle -> plan (ce-plan, opus max, ce-doc-review) and build
+   through an orchestrator that runs one subagent per plan unit with a model
+   picked from an internal depth/risk rating and verifies every unit itself:
+   `references/plan-and-build.md`.
 
 ## Environment facts (re-verify, they change)
 - Repos in /home/admin/Projects; owner account 99LevelsUp. Priority: ev3-cockpit (default branch master), ev3-c (main).
