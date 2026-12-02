@@ -631,8 +631,49 @@ class DetectionRound(RoundTest):
 GRAPHQL_ERROR = "GraphQL: Something went wrong while executing your query."
 
 
+class PriorityState(unittest.TestCase):
+    """The Priority part of state.json: every unreadable piece is dropped when loaded, so a round never fails on a
+    damaged file; a dropped entry is a first sight again, never a trigger."""
+
+    def setUp(self):
+        harness.fresh_data()
+        self.addCleanup(harness.fresh_data)
+
+    def load(self, priority):
+        with open(t.STATE, "w") as f:
+            json.dump({"priority": priority}, f)
+        return t.load_state()["priority"]
+
+    def test_unreadable_pieces_are_dropped(self):
+        for bad in ([], "x", None, {"strategy": [], "milestones": 5, "issues": "x"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.load(bad), {"strategy": {}, "milestones": {}, "issues": {}})
+        good = {"due": {}, "seen": "2026-11-01T00:00:01Z", "print": dict.fromkeys(t.ISSUE_TRIGGERS), "outside": False}
+        issues = {"a#1": good, "a#2": {"due": []}, "a#3": {}, "a#4": {**good, "print": {"title-body": None}},
+                  "a#5": {k: v for k, v in good.items() if k != "seen"}, "a#6": {**good, "outside": "no"},
+                  "a#7": {**good, "evaluated": "yesterday"}, "a#8": {**good, "evaluated": "2026-11-01T10:00:00"},
+                  "a#9": {**good, "evaluated": "2026-11-01T10:00:00+00:00"}, "a#10": {"due": {"strategy-file": "x"}},
+                  "a#11": {"due": {"title-body": 3}}}
+        p = self.load({"strategy": {"a": "", "b": 5}, "milestones": {"a": ["v1"], "b": "v1", "c": [1]},
+                       "issues": issues})
+        self.assertEqual((p["strategy"], p["milestones"]), ({"a": ""}, {"a": ["v1"]}))
+        self.assertEqual(sorted(p["issues"]), ["a#1", "a#10", "a#9"])
+
+
 class BaselineRound(RoundTest):
-    """First sight loads are spread: at most 20 a round, never a trigger, also after a lost state.json."""
+    """First sight loads are spread: at most 20 a round, never a trigger, also after a lost or damaged state.json."""
+
+    def test_a_round_starts_from_a_damaged_priority_state(self):
+        self.gh.add_issue("a", 1, title="Parser part 1", body="Parser work.", type="Task",
+                          fields=dict(TRIAGED, Product="P"))
+        with open(t.STATE, "w") as f:
+            json.dump({"relations_checked": {"a#1": "2026-11-01T00:00:00+00:00"}, "priority": {
+                "strategy": {"a": 1}, "milestones": "x",
+                "issues": {"a#1": {"due": {"title-body": 3}, "seen": 1, "print": "x"}}}}, f)
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual((r.code, self.model.calls), (0, []))
+        self.assertEqual(r.state["priority"]["issues"]["a#1"]["due"], {})
+        self.assertIn("print", r.state["priority"]["issues"]["a#1"])
 
     def test_new_issues_get_twenty_baselines_a_round(self):
         for n in range(10, 60):
