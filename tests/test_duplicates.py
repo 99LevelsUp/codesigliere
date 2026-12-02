@@ -1060,8 +1060,7 @@ class Marking(DuplicateTest):
     def test_the_next_round_finds_no_priority_trigger_on_either_issue(self):
         self.flag_3()
         harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)     # baselines of a#3 and a#10
-        self.round()
-        self.assertEqual(len(self.markings()), 1)
+        self.assertIn(("comment+", "a#10", "marker"), self.round().writes)          # the marking, whatever it reads
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
         entries = r.state["priority"]["issues"]
         self.assertTrue({"a#3", "a#10"} <= set(entries))
