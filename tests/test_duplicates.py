@@ -1455,7 +1455,11 @@ class Backfill(DuplicateTest):
         self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "search"], [])
 
     def due_for_relations_too(self, key):
-        """state.json as seed() leaves it, but key still waits for its relations run (39-R23's re-check)."""
+        """state.json as seed() leaves it, but key still waits for its relations run (39-R23's re-check). The search
+        stays at version 1, whose queries keep the number that finds reads."""
+        version = mock.patch.object(t, "SEARCH_VERSION", 1)
+        version.start()
+        self.addCleanup(version.stop)
         self.seed()
         with open(t.STATE) as f:
             state = json.load(f)
