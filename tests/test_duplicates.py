@@ -428,18 +428,20 @@ class Budget(DuplicateTest):
         return r.state["spend"][datetime.now().strftime("%Y-%m-%d")]
 
     def test_the_worst_case_is_checked_before_each_call(self):
-        self.spent_before(2.3, 0.0)
-        self.judge.cost = 0.45                  # the first call leaves no room for a second one under the limit
-        self.other(4, author="stranger", association="NONE")
-        self.other(5, author="stranger", association="NONE")
-        self.search(4, 5)
+        cap = t.JUDGE_CALL_USD
+        room = max(cap + 0.05, t.MODEL_CALL_USD)        # after the model's 0.02: the model's and one judge's worst case
+        self.spent_before(t.DAILY_USD_LIMIT - 0.02 - room, 0.0)
+        self.judge.cost = room - cap + 0.05             # the first call leaves no room for a second one under the limit
+        self.other(3)
+        self.other(4, author="stranger", association="NONE")     # judged alone after a#3; its share is still empty
+        self.search(3, 4)
         self.round()
         self.assertEqual(len(self.judge.calls), 1)
         self.assertIn("daily cost limit", self.block())
         self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")     # the issue's other writes go on
 
     def test_an_outside_pair_needs_room_in_the_outside_share(self):
-        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - 0.2)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD / 2)
         self.other(3)
         self.other(4, author="stranger", association="NONE")
         self.search(3, 4)
@@ -447,13 +449,25 @@ class Budget(DuplicateTest):
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#3", "a#10")]])
         self.assertIn("daily cost limit", self.block())
 
+    # the judge's worst case is JUDGE_CALL_USD: room for it and 0.05 lets the call run, room 0.05 short of it does
+    # not. The model's cap lies more than 0.05 away, so a check against MODEL_CALL_USD fails one of the two tests.
+
     def test_the_judge_s_worst_case_is_its_own_cap(self):
-        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD - 0.05)     # room for the judge's cap only
-        self.assertLess(t.JUDGE_CALL_USD + 0.05, t.MODEL_CALL_USD)
+        self.assertGreater(abs(t.JUDGE_CALL_USD - t.MODEL_CALL_USD), 0.05)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD - 0.05)
         self.other(4, author="stranger", association="NONE")
         self.search(4)
         self.round()
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#4", "a#10")]])
+
+    def test_less_room_than_the_judge_s_cap_skips_the_call(self):
+        self.assertGreater(abs(t.JUDGE_CALL_USD - t.MODEL_CALL_USD), 0.05)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD + 0.05)
+        self.other(4, author="stranger", association="NONE")
+        self.search(4)
+        self.round()
+        self.assertEqual(self.judge.calls, [])
+        self.assertIn("daily cost limit", self.block())
 
     def test_outside_calls_charge_the_outside_share_and_a_failed_call_is_charged(self):
         self.other(3)

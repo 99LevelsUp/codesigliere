@@ -53,6 +53,10 @@ os.makedirs(t.HOME)
 # the default argument was bound to the live path when the function was defined
 t.load_config.__defaults__ = (t.CONFIG,)
 
+# the duplicate check is off unless a test switches it on, as test_duplicates.DuplicateTest does: while it is on, full
+# triage runs the judge and every round runs the backfill, which tests of the other parts of a round do not expect
+t.DUPLICATE_CHECK = False
+
 
 class ExternalCall(BaseException):
     """A test reached a real process (gh, git or claude); fake run, gh, gql or ask_model instead.
