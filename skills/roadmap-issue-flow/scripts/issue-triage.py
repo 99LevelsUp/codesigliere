@@ -1562,6 +1562,10 @@ def observe(run, issue, pairs, outside, cost, turns, seconds, error=None):
                 turns=turns, outside=outside, pairs=verdicts)
     if error is not None:
         line["error"] = str(error)[:300]
+    stats_line(line)
+
+
+def stats_line(line):
     os.makedirs(os.path.dirname(MODEL_STATS), exist_ok=True)
     with open(MODEL_STATS, "a") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -1744,9 +1748,66 @@ def flag_in_record(pairs, run):
         write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
                           status=s["status"], next_step="Reject"), changes + [next_step])
         set_field(s, "Next step", option="Reject")
+        run.state["dup_flags"][key] = [p["original"]["key"] for p in pairs]
     chat = [chat_reason(p, key) for p in pairs if not may_hold(p, key)]
     changes += [next_step, f"probable duplicate of {ref(pairs[0]['original']['key'])}", *chat]
     return f"{key} [duplicate] {plain(s['title'])}: {'; '.join(changes)}"
+
+
+MARKED_RE = re.compile(r"Duplicate of #(\d+)\s*$", re.I)
+
+
+def observe_flags(run):
+    """The observation pass over the issues the script flagged (state's dup_flags, only a cache). One the owner took
+    out of Reject gets the pairs that flagged it moved under DUP_REJECTED in its record, read fresh; the report
+    reminds him to undo a duplicate marking by hand where one names such an original; MODEL_STATS gets the outcome
+    of those judgements. A closed issue leaves the cache, one still in Reject or reset (an empty Next step) waits,
+    and a failed read or write waits for the next round."""
+    flags = run.state["dup_flags"]
+    for key, originals in list(flags.items()):
+        s = run.index.get(key)
+        if not (s and s["open"]):
+            flags.pop(key)
+            continue
+        if not left_reject(s):
+            continue
+        try:
+            comments = issue_comments(s)
+            found = newest_record(comments, TRIAGE_MARK)
+            groups = dup_groups(found and found[1])
+            keys = [line_key(x[2:]) for label, lines in groups if label in (DUP_FLAGGED, DUP_ALSO) for x in lines]
+            if keys:       # still flagged in the record: GitHub, not the cache, says what to record
+                kept = [g for g in groups if g[0] not in (DUP_FLAGGED, DUP_ALSO)]
+                lines = [rejected_line(k, run.index, TAKEN_OUT) for k in keys]
+                rejected = next((g for g in kept if g[0] == DUP_REJECTED), None)
+                if rejected:
+                    rejected[1][:0] = lines
+                else:
+                    kept.insert(0, [DUP_REJECTED, lines])
+                body = finish_body([DUP_SECTION_RE.sub(lambda m: m.group(1) + render_groups(kept) + m.group(3),
+                                                       found[1], count=1)])
+                numbers = {m.group(1) for c in comments if c.get("author_association") in TRUSTED_AUTHORS
+                           and is_duplicate_marking(c.get("body")) for m in [MARKED_RE.search(c["body"])] if m}
+                marked = [k for k in keys if k.partition("#")[2] in numbers]
+                if run.dry:
+                    save_dry(s, body)
+                else:
+                    gh("api", "-X", "PATCH", issues_api(s, "comments", found[0]), "-f", f"body={body}")
+                    run.threads.pop(key, None)
+                    stats_line(dict(date=now_iso(), project=str(proj(s)), issue=key, step="duplicate-outcome",
+                                    pairs=[dict(original=k, duplicate=key, outcome="rejected by the owner")
+                                           for k in keys]))
+                undo = "".join(f'; undo the "Duplicate of #{k.partition("#")[2]}" marking by hand (Undo on its event '
+                               "in the issue's timeline)" for k in marked)
+                run.report.append(f"{key} [duplicate] {plain(s['title'])}: the owner took it out of Reject; recorded "
+                                  f"as not a duplicate of {', '.join(ref(k) for k in keys)}{undo}")
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: recording the owner's rejection of its flag failed: {e}")
+            continue
+        if not run.dry:
+            flags.pop(key)
 
 
 def dup_block(check, key):
@@ -1837,6 +1898,12 @@ def apply_full(issue, r, cands, run, rec):
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
     changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
     run.threads.pop(key, None)                     # a later check in this run reads the new record
+    if check and not run.dry:                      # the new record flags this issue or no longer does
+        flags = run.state["dup_flags"]
+        if flagged:
+            flags[key] = [p["original"]["key"] for p in flagged]
+        else:
+            flags.pop(key, None)
     for p in theirs:               # this issue's writes are done; a failure here must not undo its bookkeeping
         try:
             line = flag_in_record([p], run)
@@ -2240,6 +2307,9 @@ def load_state():
     state["pending_reasons"] = {k: v for k, v in _items(state.get("pending_reasons"))
                                 if _texts(v) and all("\n" not in x for x in v.values())}
     state["priority"] = priority_state(state.get("priority"))
+    # the issues the script flagged, with their originals: a cache for the observation pass, never the memory
+    state["dup_flags"] = {k: v for k, v in _items(state.get("dup_flags"))
+                          if isinstance(v, list) and all(isinstance(x, str) for x in v)}
     return state
 
 
@@ -2436,6 +2506,7 @@ def main():
             run_umbrellas(index, args.dry_run, report, notices, state)
             persist()
             detect_changes(run, milestones)
+            observe_flags(run)         # its cache changes are saved with the round; a repeat finds nothing to record
         run.triggers.update((k, dict(e["due"])) for k, e in state["priority"]["issues"].items() if e["due"])
         if args.only:
             keys = []

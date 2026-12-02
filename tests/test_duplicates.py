@@ -799,6 +799,92 @@ class OtherIssues(DuplicateTest):
         self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
 
 
+class Observation(DuplicateTest):
+    """The observation pass over flagged issues (state's dup_flags, a cache): the owner taking one out of Reject is
+    recorded in its block, reminded of a marking to undo, and logged as the outcome of the judgement."""
+
+    def flagged_round(self):
+        self.other(3)
+        self.search(3)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        r = self.round()
+        self.assertEqual(r.state.get("dup_flags"), {"a#10": ["a#3"]})
+
+    def pass_round(self):
+        return harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+
+    def outcomes(self):
+        return [line for line in stats() if line["step"] == "duplicate-outcome"]
+
+    def test_the_owner_taking_a_marked_issue_out_of_reject_is_recorded_once(self):
+        self.flagged_round()
+        self.gh.add_comment("a#10", "Duplicate of #3")                 # the marking, as the owner's token posts it
+        self.gh.issue("a#10")["items"][self.gh.project_id]["fields"].update({"Status": "Backlog", "Next step": "Brainstorm"})
+        r = self.pass_round()
+        self.assertEqual(self.block(), t.DUP_REJECTED + "\n\n- " + t.ref("a#3") + " (open) Parser issue 3: " + t.TAKEN_OUT)
+        self.assertIn('undo the "Duplicate of #3" marking by hand', self.chat(r))
+        self.assertEqual([(x["issue"], x["pairs"]) for x in self.outcomes()],
+                         [("a#10", [{"original": "a#3", "duplicate": "a#10", "outcome": "rejected by the owner"}])])
+        self.assertEqual(r.state["dup_flags"], {})
+        r = self.pass_round()
+        self.assertNotIn("a#10 ", r.report)
+        self.assertEqual(len(self.outcomes()), 1)
+
+    def test_a_flag_still_standing_or_a_reset_waits_and_no_marking_means_no_reminder(self):
+        self.flagged_round()
+        body = self.gh.comment("a#10", t.TRIAGE_MARK)
+        fields = self.gh.issue("a#10")["items"][self.gh.project_id]["fields"]
+        r = self.pass_round()                                           # still Reject
+        fields.pop("Next step")
+        r2 = self.pass_round()                                          # reset: an empty Next step is no rejection
+        self.assertEqual((self.gh.comment("a#10", t.TRIAGE_MARK), r.state["dup_flags"], r2.state["dup_flags"]),
+                         (body, {"a#10": ["a#3"]}, {"a#10": ["a#3"]}))
+        fields.update({"Status": "Backlog", "Next step": "Debug"})
+        r = self.pass_round()
+        self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": True})
+        self.assertNotIn("undo", self.chat(r))
+        self.assertEqual(len(self.outcomes()), 1)
+
+    def test_a_re_triage_that_does_not_flag_drops_the_cache_and_a_closed_issue_leaves_it(self):
+        self.flagged_round()
+        self.gh.issue("a#10")["items"][self.gh.project_id]["fields"] = {"Status": "Backlog", "Product": "P"}
+        self.judge.verdicts.clear()
+        r = self.round()
+        self.assertEqual(r.state["dup_flags"], {})
+        with open(t.STATE, "w") as f:
+            json.dump({"dup_flags": {"a#10": ["a#3"], "a#3": "a#4", "a#5": [5]}}, f)
+        self.assertEqual(t.load_state()["dup_flags"], {"a#10": ["a#3"]})
+        self.gh.issue("a#10").update(state="CLOSED", reason="COMPLETED")
+        r = self.pass_round()
+        self.assertEqual(r.state["dup_flags"], {})                      # malformed entries dropped, closed one left
+
+    def test_a_dry_run_of_the_pass_writes_nothing(self):
+        self.flagged_round()
+        body = self.gh.comment("a#10", t.TRIAGE_MARK)
+        self.gh.issue("a#10")["items"][self.gh.project_id]["fields"].update({"Status": "Backlog", "Next step": "Debug"})
+        r = harness.run_round(self.gh, self.model, "--max", "0", "--dry-run", judge=self.judge)
+        self.assertEqual((r.writes, self.outcomes(), self.gh.comment("a#10", t.TRIAGE_MARK)), ([], [], body))
+        with open(os.path.join(t.HOME, "dry", "a-10.md")) as f:
+            self.assertIn(t.DUP_REJECTED + "\n\n- " + t.ref("a#3"), f.read())
+
+    def test_a_rejection_already_recorded_is_not_recorded_again(self):
+        self.gh.add_comment("a#10", record(t.DUP_REJECTED + "\n\n- " + t.ref("a#3") + " (open) Parser issue 3: " +
+                                           t.TAKEN_OUT))
+        self.on_board("a#10", **{"Next step": "Brainstorm"})
+        with open(t.STATE, "w") as f:
+            json.dump({"dup_flags": {"a#10": ["a#3"]}}, f)
+        r = self.pass_round()
+        self.assertEqual(([w for w in r.writes if "a#10" in w], self.outcomes(), r.state["dup_flags"]), ([], [], {}))
+        self.assertNotIn("a#10 ", r.report)
+
+    def test_the_other_flagged_issue_is_cached_too(self):
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        self.assertEqual(r.state.get("dup_flags"), {"a#12": ["a#10"]})
+
+
 class Rejection(DuplicateTest):
     """The owner's rejection is read from GitHub: the flag block and the flagged issue's fields (39-R4, C6)."""
 
