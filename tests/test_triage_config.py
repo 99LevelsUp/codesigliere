@@ -9,8 +9,10 @@ import unittest
 from unittest import mock
 
 import harness
+from test_triage_rounds import RoundTest
 
 t = harness.t
+R = harness.full_result
 REPO_CONFIG = os.path.join(harness.ROOT, "hermes", "triage-config.json")
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
@@ -312,13 +314,14 @@ class Labels(unittest.TestCase):
              "alternatives": [], "problem_count": 1, "problems": [], "evidence": [], "open_questions": [],
              "related": []}
         issue = {"repo": "a", "key": "a#1", "number": 1, "labels": [], "status": "Backlog", "item": "I",
-                 "product": "x", "type": "Feature", "related": set(), "trusted": False, "author_trusted": False,
-                 "estimate": None, "title": "t"}
-        with mock.patch.object(t, "repo_labels", lambda repo: {"good first issue", "security"}):
-            changes = t.apply_full(dict(issue), r, {}, True, {})
+                 "product": "x", "type": "Feature", "related": set(), "related_complete": True, "trusted": False,
+                 "author_trusted": False, "estimate": None, "title": "t"}
+        with mock.patch.object(t, "repo_labels", lambda repo: {"good first issue", "security"}), \
+                mock.patch.object(t, "find_comment", lambda issue, mark: None):
+            changes = t.apply_full(dict(issue), r, {}, t.Run({}, True), {})
             self.assertIn("+security", changes)
             self.assertFalse(any("good first issue" in c for c in changes))
-            changes = t.apply_full(dict(issue, author_trusted=True, trusted=True), r, {}, True, {})
+            changes = t.apply_full(dict(issue, author_trusted=True, trusted=True), r, {}, t.Run({}, True), {})
             self.assertIn("+good first issue,security", changes)
 
     def test_contradictions(self):
@@ -484,6 +487,205 @@ class UmbrellaPlan(unittest.TestCase):
         index = {"u": node(["v", "zzz"]), "v": node(["u"])}
         est, counted, missing, _ = t.umbrella_plan(index)["u"]
         self.assertEqual((est, missing), (0, 2))
+
+
+# #12: the related section is merged per key (12-R1 to R7)
+
+def section(*items):
+    """A related section body as the script writes it."""
+    return "\n".join(f"- {x}" for x in items)
+
+
+def related_of(body):
+    return body.split("### Related issues\n\n")[1].split("\n\n")[0]
+
+
+R2 = f"{t.ref('a#2')} (closed) Earlier parser work: the same parser"
+R3 = f"{t.ref('a#3')} (open) Lexer tokens: shares the tokens"
+BARE4 = f"{t.ref('a#4')} (linked earlier)"
+PICK5 = f"{t.ref('a#5')} (open) Parser docs: documents the parser"
+
+
+class RelatedMerge(unittest.TestCase):
+    """The pure merge: earlier lines are kept word for word, picks appended, links without a line get one."""
+
+    def merge(self, text, new=(), linked=(), complete=True, replace=None):
+        return t.merge_related(text, list(new), set(linked), complete, {"a", "b"}, replace)
+
+    def test_earlier_lines_kept_word_for_word_and_the_pick_appended(self):
+        text = section(R2, R3, BARE4)
+        self.assertEqual(self.merge(text, [PICK5], {"a#2", "a#3", "a#4", "a#5"}), section(R2, R3, BARE4, PICK5))
+
+    def test_a_link_without_a_line_gets_a_bare_line_and_none_goes(self):
+        self.assertEqual(self.merge("- none", linked={"a#4"}), section(BARE4))
+        self.assertEqual(self.merge("- none"), "- none")
+        self.assertEqual(self.merge("", [PICK5], {"a#5", "a#4"}), section(PICK5, BARE4))     # a first triage
+
+    def test_nothing_to_change_gives_the_same_text(self):
+        text = section(R2, "a note the owner added", BARE4)
+        self.assertEqual(self.merge(text, linked={"a#2", "a#4"}), text)
+
+    def test_unlinked_key_dropped_only_when_the_link_list_is_complete(self):
+        self.assertEqual(self.merge(section(R2, R3), linked={"a#2"}), section(R2))
+        self.assertEqual(self.merge(section(R2, R3), linked={"a#2"}, complete=False), section(R2, R3))
+
+    def test_foreign_and_unreadable_lines_are_kept(self):
+        foreign = f"{t.ref('old-name#9')} (open) Before the rename: the same idea"
+        text = section(foreign, "see the brainstorm for more", R2)
+        self.assertEqual(self.merge(text), section(foreign, "see the brainstorm for more"))
+
+    def test_a_replacement_replaces_and_otherwise_the_existing_line_wins(self):
+        dup = f"{t.ref('a#2')} (closed) Earlier parser work: probable duplicate, see the flag above"
+        self.assertEqual(self.merge(section(R2, R3), linked={"a#2", "a#3"}, replace={"a#2": dup}), section(dup, R3))
+        other = f"{t.ref('a#2')} (closed) Earlier parser work: another reason"
+        self.assertEqual(self.merge(section(R2), [other], {"a#2"}), section(R2))
+        self.assertEqual(self.merge("- none", linked={"a#2"}, replace={"a#2": dup}), section(dup))
+
+
+class SavedReasons(unittest.TestCase):
+    """12-R7: the reasons of the picks are on disk before the first addRelatesTo; a dry run saves nothing."""
+
+    def setUp(self):
+        harness.reset()
+        self.issue = {"key": "a#1", "id": "I-1"}
+        self.pick = (dict(key="a#5", id="I-5", state="open", outside=False, title="Parser docs"), "documents the parser")
+
+    def test_saved_before_the_first_link_and_added_to_an_earlier_entry(self):
+        events, state = [], {"pending_reasons": {"a#1": {"a#4": BARE4}}}
+        with mock.patch.object(t, "save_state", lambda s: events.append(("save", json.loads(json.dumps(s))))), \
+                mock.patch.object(t, "gql", lambda q, retry=True, **v: events.append(("link", v["b"]))):
+            linked = t.link_related(self.issue, [self.pick], t.Run(state, False), [])
+        self.assertEqual(linked, [self.pick])
+        self.assertEqual(events, [("save", {"pending_reasons": {"a#1": {"a#4": BARE4, "a#5": PICK5}}}),
+                                  ("link", "I-5")])
+
+    def test_a_dry_run_saves_nothing(self):
+        state = {}
+
+        def refuse(*a, **k):
+            raise AssertionError("a dry run wrote")
+        with mock.patch.object(t, "save_state", refuse), mock.patch.object(t, "gql", refuse):
+            t.link_related(self.issue, [self.pick], t.Run(state, True), [])
+        self.assertNotIn("a#1", state.get("pending_reasons", {}))
+
+    def test_saved_lines_fill_only_linked_keys_without_a_reason(self):
+        t.use_projects([t.Project("o", 1, {"a": {}})])
+        self.addCleanup(harness.reset)
+        saved4 = f"{t.ref('a#4')} (open) Parser errors: the same parser errors"
+        run = t.Run({"pending_reasons": {"a#1": {
+            "a#3": f"{t.ref('a#3')} (open) Lexer tokens: another reason",     # a line with a reason stays
+            "a#4": saved4,                                                     # fills the bare line
+            "a#6": f"{t.ref('a#6')} (open) Parser cache: no longer linked",   # not linked: no line
+            "a#7": saved4}}}, False)                                           # names another key: ignored
+        issue = {"key": "a#1", "related": {"a#3", "a#4", "a#7"}, "related_complete": True}
+        self.assertEqual(t.related_section(issue, section(R3, BARE4), [], run),
+                         section(R3, saved4, f"{t.ref('a#7')} (linked earlier)"))
+
+    def test_an_unreadable_entry_is_dropped_when_loaded(self):
+        for bad in ([], {"a#1": "x"}, {"a#1": {"a#4": 5}}, {"a#1": {"a#4": "two\nlines"}}):
+            with self.subTest(bad=bad):
+                with open(t.STATE, "w") as f:
+                    json.dump({"pending_reasons": bad}, f)
+                self.assertEqual(t.load_state()["pending_reasons"], {})
+        os.unlink(t.STATE)
+
+
+class RelatedRounds(RoundTest):
+    """Whole rounds: relations mode and full re-triage merge, and an interrupted run's reasons come back."""
+
+    def setUp(self):
+        super().setUp()
+        done = {"Status": "Done", "Product": "P", "Next step": "Done", "Estimate": 30}    # open, but no work
+        self.gh.add_issue("a", 3, title="Lexer tokens", body="Tokens.", type="Task", fields=done)
+        self.gh.add_issue("a", 4, title="Parser errors", body="Errors.", type="Task", fields=done)
+        self.gh.add_issue("a", 5, title="Parser docs", body="Docs.", type="Task", fields=done)
+
+    def triaged(self, related_items=(), related=()):
+        record = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")
+        if related_items:
+            record = record.replace("### Related issues\n\n- none", "### Related issues\n\n" + section(*related_items))
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
+                          fields={"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm"},
+                          comments=[harness.comment(record)], related=related)
+
+    def section_now(self):
+        return related_of(self.gh.comment("a#1", t.TRIAGE_MARK))
+
+    def test_relations_run_without_new_links_adds_the_missing_link(self):
+        self.triaged([R2], related=("a#2", "a#3"))
+        self.gh.search["a"] = [5]
+        self.model.results["a#1"] = harness.relations_result()           # a candidate, but no pick
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.section_now(), section(R2, f"{t.ref('a#3')} (linked earlier)"))
+        self.assertEqual(r.writes, [("state",), ("comment~", "a#1", "triage"), ("ledger", "a#1", "relations"),
+                                    ("state",), ("state",)])
+        self.assertIn("a#1", r.state["relations_checked"])
+
+    def test_nothing_to_change_writes_nothing(self):
+        for items, related in (([R2, f"{t.ref('a#3')} (linked earlier)"], ("a#2", "a#3")), ((), ())):
+            with self.subTest(items=items):
+                self.setUp()
+                self.triaged(items, related=related)
+                self.gh.search["a"] = [5]
+                self.model.results["a#1"] = harness.relations_result()
+                r = harness.run_round(self.gh, self.model)
+                self.assertEqual(r.writes, [("state",)] * 3)
+                self.assertEqual(r.ledger, [])
+                self.assertIn("a#1", r.state["relations_checked"])
+
+    def test_dry_relations_run_saves_the_merged_section(self):
+        self.triaged([R2], related=("a#2", "a#3"))
+        self.gh.search["a"] = [5]
+        self.model.results["a#1"] = harness.relations_result(harness.pick("a", 5, "documents the parser"))
+        before = self.gh.comment("a#1", t.TRIAGE_MARK)
+        r = harness.run_round(self.gh, self.model, "--dry-run")
+        self.assertEqual((r.writes, r.ledger, r.state), ([], [], None))
+        self.assertEqual(self.gh.comment("a#1", t.TRIAGE_MARK), before)
+        with open(os.path.join(t.HOME, "dry", "a-1.md")) as f:
+            self.assertEqual(f.read(), section(R2, PICK5, f"{t.ref('a#3')} (linked earlier)"))
+
+    def test_full_retriage_keeps_the_reasoned_lines(self):
+        self.triaged([R2, R3], related=("a#2", "a#3"))
+        self.gh.search["a"] = [5]
+        self.model.results["a#1"] = R(related=[harness.pick("a", 5, "documents the parser")])
+        harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertEqual(self.section_now(), section(R2, R3, PICK5))
+
+    def test_interrupted_relations_run_is_finished_without_candidates(self):
+        self.triaged()
+        self.gh.search["a"] = [5]
+        self.model.results["a#1"] = harness.relations_result(harness.pick("a", 5, "documents the parser"))
+        self.gh.fail("comment-edit", "HTTP 422: Validation Failed", times=1)
+        first = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.gh.issue("a#1")["related"], {"a#5"})
+        self.assertEqual(first.state["pending_reasons"], {"a#1": {"a#5": PICK5}})
+        self.assertNotIn("a#1", first.state["relations_checked"])
+
+        second = harness.run_round(self.gh, self.model)                 # a#5 is linked now: no candidates left
+        self.assertEqual(len(self.model.calls), 1, "the merge needs no model call")
+        self.assertEqual(self.section_now(), section(PICK5))
+        self.assertEqual(second.state["pending_reasons"], {})
+        self.assertIn("a#1", second.state["relations_checked"])
+        self.assertIn(("ledger", "a#1", "relations"), second.writes)
+
+    def test_interrupted_full_run_writes_the_saved_reasons_into_the_new_record(self):
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.")
+        self.gh.search["a"] = [3, 4, 5]
+        self.model.results["a#1"] = R(related=[harness.pick("a", 3, "shares the tokens"),
+                                               harness.pick("a", 4, "the same parser errors")])
+        self.gh.fail("comment-post", "HTTP 422: Validation Failed", times=1,
+                     when=lambda cmd: any(a.startswith("body=" + t.TRIAGE_MARK) for a in cmd))
+        first = harness.run_round(self.gh, self.model)
+        self.assertIsNone(self.gh.comment("a#1", t.TRIAGE_MARK))
+        self.assertEqual(self.gh.issue("a#1")["related"], {"a#3", "a#4"})
+        self.assertEqual(set(first.state["pending_reasons"]["a#1"]), {"a#3", "a#4"})
+
+        self.model.results["a#1"] = R(related=[harness.pick("a", 5, "documents the parser")])   # fewer links
+        second = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.section_now(), section(
+            PICK5, f"{t.ref('a#3')} (open) Lexer tokens: shares the tokens",
+            f"{t.ref('a#4')} (open) Parser errors: the same parser errors"))
+        self.assertEqual(second.state["pending_reasons"], {})
 
 
 if __name__ == "__main__":

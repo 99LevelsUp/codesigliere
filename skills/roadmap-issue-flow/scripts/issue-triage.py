@@ -784,6 +784,59 @@ def related_lines(picks, already):
     return lines + [f"{ref(k)} (linked earlier)" for k in sorted(already)]
 
 
+RELATED_KEY_RE = re.compile(r"([\w.-]+)#\u200b?(\d+)(?!\w)")       # re reads the escape
+
+
+def line_key(item):
+    """Key of a related line, read from the reference at its start (the ref() form), or None."""
+    m = RELATED_KEY_RE.match(item)
+    return issue_key(m.group(1), int(m.group(2))) if m else None
+
+
+def is_bare(item):
+    """A line that only says the key was linked earlier, without a reason."""
+    return bool(re.fullmatch(RELATED_KEY_RE.pattern + r" \(linked earlier\)", item))
+
+
+def merge_related(text, new, linked, complete, repos, replace=None):
+    """The related section body merged per key (#12): an earlier line is kept word for word unless replace
+    names its key; new lines (this run's picks) follow for keys without a line; keys in linked that still
+    have no line get a "(linked earlier)" line. A line whose key is no longer linked is dropped, except when
+    the link list is incomplete, the line has no readable key or its repository is not one of repos. The
+    first line of a key wins."""
+    replace = replace or {}
+    out, seen = [], set()
+    for line in (text or "").split("\n"):
+        key = line_key(line[2:]) if line.startswith("- ") else None
+        if key is None:
+            if line and line != bullets([]):
+                out.append(line)
+        elif key not in seen and (key in linked or not complete or key.partition("#")[0] not in repos):
+            seen.add(key)
+            out.append(f"- {replace[key]}" if key in replace else line)
+    for item in new:
+        key = line_key(item)
+        if key not in seen:
+            seen.add(key)
+            out.append(f"- {replace.get(key, item)}")
+    out += [f"- {replace.get(k) or ref(k) + ' (linked earlier)'}" for k in sorted(set(linked) - seen)]
+    return "\n".join(out) or bullets([])
+
+
+def related_section(issue, earlier, linked, run):
+    """The related section body after this run: the earlier body merged with this run's links, and the reasons
+    an interrupted run saved (pending_reasons) in place of lines without a reason."""
+    links = issue["related"] | {c["key"] for c, _ in linked}
+    have = {}
+    for line in (earlier or "").split("\n"):
+        if line.startswith("- ") and line_key(line[2:]):
+            have.setdefault(line_key(line[2:]), line[2:])
+    saved = run.state.get("pending_reasons", {}).get(issue["key"], {})
+    fill = {k: line for k, line in saved.items() if line_key(line) == k and (k not in have or is_bare(have[k]))}
+    return merge_related(earlier, related_lines(linked, ()), links, issue["related_complete"], set(REPO_PROJECT),
+                         fill)
+
+
 OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits in Needs decision for the owner to approve it "
                      "(or close it) before any further work.**")
 
@@ -824,7 +877,7 @@ def render_full(issue, r, labels_now, changes, related, note):
         bullets(label_contradictions(labels_now, r["type"], r["next_step"])),
         "### Alternatives", alts,
         f"### Separate problems ({int(r['problem_count'])})", bullets(neutralise_list(r["problems"]), "one problem"),
-        "### Related issues", bullets(related),
+        "### Related issues", related or bullets([]),
         "### Evidence looked at", bullets(neutralise_list(r["evidence"], 40)),
         "### Open questions for the next step", bullets(neutralise_list(r["open_questions"])),
         f"<sub>Changes made: {'; '.join(changes)}</sub>"])
@@ -835,7 +888,7 @@ def render_closed(issue, r, changes, related):
         "### Summary", neutralise(r["summary"]),
         "### Outcome", neutralise(r["outcome"], 4000),
         "### Type", f"{r['type']}: {neutralise(r['type_reason'], 600)}",
-        "### Related issues", bullets(related),
+        "### Related issues", related or bullets([]),
         f"<sub>Changes made: {'; '.join(changes)}</sub>"])
 
 
@@ -910,16 +963,16 @@ def add_estimate_row(issue, row):
     upsert_comment(issue, ESTIMATES_MARK, finish_body([(found[1].rstrip() if found else ESTIMATE_HEADER) + "\n" + row]))
 
 
-def update_related_section(issue, lines):
-    found = find_comment(issue, TRIAGE_MARK)
-    if not found or not RELATED_SECTION_RE.search(found[1]):
-        log(f"{issue['key']}: no triage comment with a related section to update")
-        return None
-    new = finish_body([RELATED_SECTION_RE.sub(lambda m: m.group(1) + bullets(lines) + m.group(3), found[1], count=1)])
-    if new == found[1]:
-        return None
-    gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={new}")
-    return "related section updated"
+def earlier_related(found):
+    """The related section body of a triage comment found by find_comment, or None."""
+    m = found and RELATED_SECTION_RE.search(found[1])
+    return m.group(2) if m else None
+
+
+def clear_pending(issue, run):
+    """The issue's saved reasons are in a written record now."""
+    if not run.dry:
+        run.state.get("pending_reasons", {}).pop(issue["key"], None)
 
 
 def pick_related(cands, r, already):
@@ -933,11 +986,16 @@ def pick_related(cands, r, already):
     return out
 
 
-def link_related(issue, picks, dry, changes):
-    """Links what it can; one failed link does not stop the others. Returns the linked picks."""
+def link_related(issue, picks, run, changes):
+    """Links what it can; one failed link does not stop the others. Returns the linked picks. The picks'
+    lines are saved in state.json first, so a run interrupted before its record keeps their reasons."""
+    if picks and not run.dry:
+        saved = run.state.setdefault("pending_reasons", {}).setdefault(issue["key"], {})
+        saved.update((c["key"], line) for (c, _), line in zip(picks, related_lines(picks, ())))
+        run.save()
     linked, failed = [], []
     for c, reason in picks:
-        if not dry:
+        if not run.dry:
             try:
                 gql("mutation($a:ID!,$b:ID!){addRelatesTo(input:{issueId:$a,relatedIssueId:$b}){issue{id}}}",
                     retry=False, a=issue["id"], b=c["id"])
@@ -1063,73 +1121,84 @@ def write_ledger(rec, changes):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def publish(issue, mark, body, rec, changes, dry, final_fields):
+def publish(issue, mark, body, rec, changes, run, final_fields):
     """Comment, ledger, then the selection fields; Next step must be the last of them."""
-    if dry:
+    if run.dry:
         save_dry(issue, body)
         return changes
     kind = "triage" if mark == TRIAGE_MARK else "closing"
     changes.append(f"{kind} comment {upsert_comment(issue, mark, body)}")
+    clear_pending(issue, run)
     write_ledger(rec, changes)
     for field, value in final_fields:
         set_field(issue, field, **value)
     return changes
 
 
-def apply_full(issue, r, cands, dry, rec):
+def apply_full(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
+    earlier = earlier_related(find_comment(issue, TRIAGE_MARK)) or ""     # a re-triage keeps the earlier lines
     outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
     note = OUTSIDE_IDEA_NOTE if outside_idea else ""
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
-    render_full(issue, r, labels_now, ["draft"], related_lines(picks, issue["related"]), note)   # fails before any write
-    changes = []
+    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run), note)   # fails before any write
+    changes, dry = [], run.dry
     ensure_item(issue, dry, BACKLOG, changes)
     set_type(issue, r, dry, changes)
     apply_labels(issue, add, rem, dry, changes)
     if missing:
         changes.append(f"label missing in the repository, not added: {', '.join(missing)}")
-    linked = link_related(issue, picks, dry, changes)
+    linked = link_related(issue, picks, run, changes)
     if issue["status"] == BACKLOG and r["next_step"] == "Reject":
         set_status(issue, REJECT_PROPOSED, dry, changes)
     elif issue["status"] == BACKLOG and outside_idea:
         set_status(issue, NEEDS_DECISION, dry, changes, " (outside idea, owner approves first)")
     changes += [f"Estimate={r['minutes']}", f"Next step={r['next_step']}"]
-    body = render_full(issue, r, labels_now, changes, related_lines(linked, issue["related"]), note)
+    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run), note)
     if not dry:
         step = "Triage" if issue["estimate"] is None else "Triage (again)"
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
-    return publish(issue, TRIAGE_MARK, body, rec, changes, dry,
+    return publish(issue, TRIAGE_MARK, body, rec, changes, run,
                    [("Estimate", {"number": r["minutes"]}), ("Next step", {"option": r["next_step"]})])
 
 
-def apply_relations(issue, r, cands, dry, rec):
-    changes = []
-    linked = link_related(issue, pick_related(cands, r, issue["related"]), dry, changes)
-    if not linked:
-        return changes
-    lines = related_lines(linked, issue["related"])
-    if dry:
-        save_dry(issue, bullets(lines))
-        return changes
-    section = update_related_section(issue, lines)
-    if section:
-        changes.append(section)
-    write_ledger(rec, changes)
+def apply_relations(issue, r, cands, run, rec):
+    """Links the picks and merges the related section of the triage comment, also when nothing new was
+    linked; writes the section and the ledger only when something changed."""
+    changes, updated = [], False
+    linked = link_related(issue, pick_related(cands, r, issue["related"]), run, changes)
+    found = find_comment(issue, TRIAGE_MARK)
+    earlier = earlier_related(found)
+    if earlier is None:
+        log(f"{issue['key']}: no triage comment with a related section to update")
+    else:
+        section = related_section(issue, earlier, linked, run)
+        body = finish_body([RELATED_SECTION_RE.sub(lambda m: m.group(1) + section + m.group(3), found[1], count=1)])
+        if body != found[1]:
+            if run.dry:
+                save_dry(issue, section)
+                return changes
+            gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+            changes.append("related section updated")
+            updated = True
+        clear_pending(issue, run)
+    if (linked or updated) and not run.dry:
+        write_ledger(rec, changes)
     return changes
 
 
-def apply_closed(issue, r, cands, dry, rec):
+def apply_closed(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
-    render_closed(issue, r, ["draft"], related_lines(picks, issue["related"]))      # fails before any write
+    render_closed(issue, r, ["draft"], related_section(issue, "", picks, run))      # fails before any write
     changes = []
-    ensure_item(issue, dry, DONE if issue["reason"] == "COMPLETED" else None, changes)
-    set_type(issue, r, dry, changes)
-    linked = link_related(issue, picks, dry, changes)
+    ensure_item(issue, run.dry, DONE if issue["reason"] == "COMPLETED" else None, changes)
+    set_type(issue, r, run.dry, changes)
+    linked = link_related(issue, picks, run, changes)
     changes.append("Next step=Done")
-    body = render_closed(issue, r, changes, related_lines(linked, issue["related"]))
-    return publish(issue, CLOSED_MARK, body, rec, changes, dry, [("Next step", {"option": "Done"})])
+    body = render_closed(issue, r, changes, related_section(issue, "", linked, run))
+    return publish(issue, CLOSED_MARK, body, rec, changes, run, [("Next step", {"option": "Done"})])
 
 
 Mode = namedtuple("Mode", "batch fields prompt apply stage has_type")
@@ -1244,6 +1313,10 @@ def load_state():
         state["config_noticed"] = {}
     if not isinstance(state.get("spend"), dict):
         state["spend"] = {}
+    pending = state.get("pending_reasons")
+    state["pending_reasons"] = {k: v for k, v in (pending.items() if isinstance(pending, dict) else ())
+                                if isinstance(v, dict) and all(isinstance(x, str) and "\n" not in x
+                                                               for x in v.values())}
     return state
 
 
@@ -1254,6 +1327,23 @@ def save_state(state):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, STATE)
+
+
+class Run:
+    """What one round shares with the functions that apply a result: state, the dry flag, an immediate save,
+    the day's spend and its limit check, the index of all issues, and the report and notice lists."""
+
+    def __init__(self, state, dry, index=None, report=None, notices=None, spend=None, over_limit=None):
+        self.state, self.dry = state, dry
+        self.index = {} if index is None else index
+        self.report = [] if report is None else report
+        self.notices = [] if notices is None else notices
+        self.spend, self.over_limit = spend, over_limit
+
+    def save(self):
+        """state.json now, atomically; a dry run saves nothing."""
+        if not self.dry:
+            save_state(self.state)
 
 
 def quarantined(state, key):
@@ -1359,8 +1449,7 @@ def main():
     state["spend"] = {today: spent}
 
     def persist():
-        if not args.dry_run:
-            save_state(state)
+        run.save()
 
     def outage(err, stage):
         log(f"{stage}: outage: {err}")
@@ -1398,10 +1487,11 @@ def main():
             state["limit_noticed"] = today
             notices.append(f"Daily limit {DAILY_USD_LIMIT} USD reached; triage continues tomorrow.")
 
-    work = []
+    run = Run(state, args.dry_run, report=report, notices=notices, spend=spend, over_limit=over_limit)
+    work, merge_only = [], []
     try:
         configure(args.config, state, notices)
-        index = list_index()
+        index = run.index = list_index()
         if not args.only:
             run_umbrellas(index, args.dry_run, report, notices, state)
             persist()
@@ -1457,7 +1547,9 @@ def main():
                 count_fail(state, key, "related-issue search incomplete", notices)
                 continue
             if mode == "relations" and not cands:
-                if not args.dry_run:
+                if key in state["pending_reasons"]:       # an interrupted run's reasons: merged without the model
+                    merge_only.append(dict(issue=issue, mode=mode, cands={}, complete=complete))
+                elif not args.dry_run:
                     state["relations_checked"][key] = now_iso()
                 continue
             work.append(dict(issue=issue, mode=mode, cands=cands, complete=complete))
@@ -1497,7 +1589,7 @@ def main():
                            minutes=r.get("minutes"), type=r.get("type"),
                            next_step=r.get("next_step", "Done" if mode == "closed" else None), record=r,
                            cost_usd=round(cost / len(batch), 5))
-                changes = MODES[mode].apply(fresh, r, w["cands"], args.dry_run, rec)
+                changes = MODES[mode].apply(fresh, r, w["cands"], run, rec)
             except Outage as e:
                 outage(e, f"writing {key}")
                 continue
@@ -1510,6 +1602,10 @@ def main():
             if changes:
                 report.append(f"{key} [{mode}] {plain(fresh['title'])}: {'; '.join(changes)}")
         persist()
+
+    for w in merge_only:
+        issue = w["issue"]
+        handle_result("relations", [w], [{"repo": issue["repo"], "issue": issue["number"], "related": []}], 0.0)
 
     def run_batch(item):
         mode, batch, batch_dir = item

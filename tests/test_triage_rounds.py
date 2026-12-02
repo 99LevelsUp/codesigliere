@@ -46,6 +46,7 @@ class FullRound(RoundTest):
             ("field", "a#1", "Status", "Backlog"),              # empty Status
             ("type", "a#1", "Task"),
             ("labels+", "a#1", ("documentation",)),
+            ("state",),                                         # the picks' reasons, before the first link (#12)
             ("link", "a#1", "a#2"),
             ("field", "a#1", "Status", "Reject proposed"),      # Status change
             ("comment+", "a#1", "estimates"),                   # estimate history before the comment (#9)
@@ -159,6 +160,7 @@ class RelationsRound(RoundTest):
         r = harness.run_round(self.gh, self.model)
         self.assertEqual(r.writes, [
             ("state",),
+            ("state",),                                         # the pick's reason, before the link (#12)
             ("link", "a#1", "a#2"),
             ("comment~", "a#1", "triage"),
             ("ledger", "a#1", "relations"),
