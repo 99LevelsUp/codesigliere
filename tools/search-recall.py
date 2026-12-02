@@ -7,7 +7,7 @@ the issues a reference list expects with it? Prints one Markdown table; issue re
 REFERENCE has one line per searched issue: `repo#N repo#M [repo#K ...]` searches for repo#N and expects the others,
 which must be in the same project; `#` after a space or at the start of a line begins a comment. Each version's
 queries for repo#N (the script's own builder) go to the expected issues' repositories through the script's own
-hybrid search, at its pace of 10 searches a minute, so a long list takes calendar time.
+hybrid search, at its pace of one search every SEARCH_INTERVAL_S (20 s), so a long list takes calendar time.
 
 It only reads GitHub (issue titles and bodies, search), and it holds the triage lock while it runs: cron rounds skip
 instead of competing for the search quota. As in triage, an outage stops the searching; the table shows the pairs it

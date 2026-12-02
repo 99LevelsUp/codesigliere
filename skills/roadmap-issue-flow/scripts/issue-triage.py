@@ -105,7 +105,9 @@ MODEL_TIMEOUT_S = 1500
 MODEL_CALL_USD = 0.5           # per-call cap; also the worst case charged before each call
 DAILY_USD_LIMIT = 3.0
 DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outside authors
-SEARCH_INTERVAL_S = 6.5        # GitHub semantic/hybrid search: 10 requests per minute
+# GitHub hybrid search, one search every 20 s: at 6.5 s (10 a minute) the recall measurement of 02.12.2026 hit
+# GitHub's secondary rate limit twice after a few dozen searches; at 20 s, 114 searches ran without a limit
+SEARCH_INTERVAL_S = 20
 SEARCH_RESULTS = 8
 # the candidate search (#8, #39): 1 sends the whole title and the body's start, 2 adds short sets of distinctive
 # terms, because hybrid search's word match needs every word of the query and its meaning match alone misses some

@@ -3,6 +3,7 @@ recall against a reference list (#8, #39).
 
 Standard library only: python3 -m unittest discover -s tests
 """
+import ast
 import contextlib
 import fcntl
 import importlib.util
@@ -201,6 +202,35 @@ class Search(SafetyTest):
     def test_the_switch_ships_as_today_s_search(self):
         self.assertEqual(t.SEARCH_VERSION, 1)
 
+
+
+def shipped(name):
+    """A module constant as the script ships it: the harness sets SEARCH_INTERVAL_S to 0 for the tests."""
+    with open(harness.SCRIPT) as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                names = target.elts if isinstance(target, ast.Tuple) else [target]
+                values = node.value.elts if isinstance(target, ast.Tuple) else [node.value]
+                for n, v in zip(names, values):
+                    if isinstance(n, ast.Name) and n.id == name:
+                        return ast.literal_eval(v)
+    raise KeyError(name)
+
+
+class Pace(unittest.TestCase):
+    """The search's pace and what it leaves of a round (RUN_BUDGET_S)."""
+
+    def test_searches_are_paced_clear_of_github_s_secondary_limit(self):
+        # the recall measurement of 02.12.2026 hit the secondary rate limit twice at 6.5 s; at 20 s, 114 searches ran
+        self.assertGreaterEqual(shipped("SEARCH_INTERVAL_S"), 20)
+
+    def test_one_issue_s_searches_past_the_loading_stop_leave_the_first_wave_room(self):
+        # loading starts no issue after DEADLINE - MODEL_TIMEOUT_S, and no wave starts after DEADLINE - 420 -
+        # JUDGE_TIMEOUT_S: the searches of the last issue, version 2 in a project of two repositories, fit between
+        one_issue = shipped("SEARCH_INTERVAL_S") * 2 * shipped("SEARCH_QUERIES")
+        self.assertLess(one_issue, shipped("MODEL_TIMEOUT_S") - 420 - shipped("JUDGE_TIMEOUT_S"))
 
 def load_tool():
     spec = importlib.util.spec_from_file_location("search_recall", TOOL)
