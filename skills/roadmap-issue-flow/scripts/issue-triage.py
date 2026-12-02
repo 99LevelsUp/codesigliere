@@ -105,12 +105,15 @@ JUDGE_TIMEOUT_S = 240          # one judge call; while the check is on, the last
 JUDGE_CALL_USD = 0.30          # per-call cap of the judge; also its worst case charged before each call
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
+# GitHub's "Duplicate of #N" marking on a flagged issue (39-R15): off until 39-R16's recorded test on GitHub
+MARK_DUPLICATES = False
 
 MARK_PREFIX = "<!-- roadmap-issue-flow:"
 TRIAGE_MARK = MARK_PREFIX + "triage -->"
 CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
 BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decision and the like are other records
+DUPLICATE_MARK = MARK_PREFIX + "duplicate -->"      # the line before the duplicate marking triage posts
 # an issue with one of these Statuses has an analysis (#39); #66 renames Ready and In progress to the last two
 ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
@@ -1328,14 +1331,19 @@ def write_ledger(rec, changes):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def publish(issue, mark, body, rec, changes, run, final_fields):
-    """Comment, ledger, then the selection fields; Next step must be the last of them."""
+def publish(issue, mark, body, rec, changes, run, final_fields, after_comment=None):
+    """Comment, then after_comment() if given (it may add to changes), ledger, then the selection fields; Next step
+    must be the last of them. A dry run saves the preview and still calls after_comment, which plans its writes."""
     if run.dry:
         save_dry(issue, body)
+        if after_comment:
+            after_comment()
         return changes
     kind = "triage" if mark == TRIAGE_MARK else "closing"
     changes.append(f"{kind} comment {upsert_comment(issue, mark, body)}")
     clear_pending(issue, run)
+    if after_comment:
+        after_comment()
     write_ledger(rec, changes)
     for field, value in final_fields:
         set_field(issue, field, **value)
@@ -1706,8 +1714,8 @@ def flag_in_record(pairs, run):
     """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen
     one) in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says
     Reject, its old Next step and reason become the first alternative, its related line for each original is
-    script-built. Then, as in full mode: the links, Status Backlog -> Reject proposed, the record, the ledger, and Next
-    step Reject last; Priority is left as it is. A closed issue, an umbrella, one off the board or one without a record
+    script-built. Then, as in full mode: the links, Status Backlog -> Reject proposed, the record, the duplicate
+    marking (mark_duplicate), the ledger, and Next step Reject last; Priority is left as it is. A closed issue, an umbrella, one off the board or one without a record
     that can take the flag is left alone. Returns its report line, or None."""
     key = pairs[0]["duplicate"]["key"]
     repo, _, n = key.partition("#")
@@ -1740,11 +1748,13 @@ def flag_in_record(pairs, run):
     next_step = f"Next step {s['next_step'] or 'none'}->Reject"
     if run.dry:
         save_dry(s, body)
+        mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
     else:
         gh("api", "-X", "PATCH", issues_api(s, "comments", found[0]), "-f", f"body={body}")
         changes.append("triage comment updated")
         clear_pending(s, run)
         run.threads.pop(key, None)
+        mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
         write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
                           status=s["status"], next_step="Reject"), changes + [next_step])
         set_field(s, "Next step", option="Reject")
@@ -1755,6 +1765,30 @@ def flag_in_record(pairs, run):
 
 
 MARKED_RE = re.compile(r"Duplicate of #(\d+)\s*$", re.I)
+
+
+def marked_numbers(comments):
+    """The issue numbers that trusted comments mark this issue a duplicate of, with or without a marker line."""
+    return {int(m.group(1)) for c in comments if c.get("author_association") in TRUSTED_AUTHORS
+            and is_duplicate_marking(c.get("body")) for m in [MARKED_RE.search(c["body"])] if m}
+
+
+def mark_duplicate(issue, original, run, changes):
+    """GitHub's duplicate marking on the flagged issue (39-R15) while MARK_DUPLICATES is on: a comment the script
+    builds from the original's validated key alone, posted once per pair (the issue's comments are read fresh and a
+    trusted marking of the same original, with or without the marker, means it was posted), never retried. In a dry
+    run it is only planned. Raises on a failed read or POST, so its caller's Next step is not written."""
+    if not MARK_DUPLICATES:
+        return
+    repo, _, n = original.partition("#")
+    if repo != issue["repo"] or not n.isdigit():       # pairs are of one repository (39-R2)
+        raise RuntimeError(f"no duplicate marking of {issue['key']} for {original}")
+    if int(n) in marked_numbers(issue_comments(issue)):
+        return
+    if not run.dry:
+        gh("api", "-X", "POST", issues_api(issue, issue["number"], "comments"),
+           "-f", f"body={DUPLICATE_MARK}\n{DUPLICATE_MARKING.format(number=int(n))}", retry=False)
+    changes.append(f"marked as a duplicate of {ref(original)}")
 
 
 def observe_flags(run):
@@ -1786,9 +1820,8 @@ def observe_flags(run):
                     kept.insert(0, [DUP_REJECTED, lines])
                 body = finish_body([DUP_SECTION_RE.sub(lambda m: m.group(1) + render_groups(kept) + m.group(3),
                                                        found[1], count=1)])
-                numbers = {m.group(1) for c in comments if c.get("author_association") in TRUSTED_AUTHORS
-                           and is_duplicate_marking(c.get("body")) for m in [MARKED_RE.search(c["body"])] if m}
-                marked = [k for k in keys if k.partition("#")[2] in numbers]
+                numbers = marked_numbers(comments)
+                marked = [k for k in keys if int(k.partition("#")[2]) in numbers]
                 if run.dry:
                     save_dry(s, body)
                 else:
@@ -1896,7 +1929,8 @@ def apply_full(issue, r, cands, run, rec):
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
     priority_field = [("Priority", {"option": priority})] if priority else []
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
-    changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
+    marking = flagged and (lambda: mark_duplicate(issue, flagged[0]["original"]["key"], run, changes))
+    changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None)
     run.threads.pop(key, None)                     # a later check in this run reads the new record
     if check and not run.dry:                      # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]

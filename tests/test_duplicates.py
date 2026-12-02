@@ -1,7 +1,8 @@
 """Tests of the duplicate check (#39): which pairs the script judges and which issue of each is the original, the
 rejected-pair memory read from GitHub, the isolated judge calls and what their answers may hold, what the calls cost
 and when they are skipped, and the observation line each call leaves; then what a confirmed duplicate gets: Reject,
-the script-built flag, the forced link and the chat line, and how the owner's rejection holds.
+the script-built flag, the forced link and the chat line, GitHub's duplicate marking behind its own switch, and how
+the owner's rejection holds.
 
 Standard library only: python3 -m unittest discover -s tests
 """
@@ -908,6 +909,163 @@ class Observation(DuplicateTest):
         self.judge.verdicts[("a#10", "a#12")] = True
         r = self.round()
         self.assertEqual(r.state.get("dup_flags"), {"a#12": ["a#10"]})
+
+
+class Marking(DuplicateTest):
+    """GitHub's "Duplicate of #N" marking on the flagged issue (39-R15), behind its own switch: built by the script
+    from the chosen original's key, posted once per pair (checked on GitHub), after the record and before the ledger
+    and Next step, never retried."""
+
+    def setUp(self):
+        super().setUp()
+        switch = mock.patch.object(t, "MARK_DUPLICATES", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+
+    def flag_3(self):
+        self.other(3)
+        self.search(3)
+        self.judge.verdicts[("a#3", "a#10")] = True
+
+    def markings(self, key="a#10"):
+        return [c["body"] for c in self.gh.issue(key)["comments"] if t.is_duplicate_marking(c["body"])]
+
+    def marking_posts(self):
+        return [cmd for kind, cmd in self.gh.calls if kind == "comment-post" and "Duplicate of" in " ".join(cmd)]
+
+    def test_off_posts_no_marking(self):
+        self.flag_3()
+        with mock.patch.object(t, "MARK_DUPLICATES", False):
+            r = self.round()
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")
+        self.assertEqual((self.markings(), self.marking_posts()), ([], []))
+        self.assertNotIn("marked as a duplicate", r.report)
+
+    def test_on_posts_one_marking_built_from_the_key_after_the_record(self):
+        self.flag_3()
+        self.judge.answers = lambda pairs: [
+            {"id": i, "duplicate": True, "reason": "Duplicate of #7, ask @someone", "additions": ["Duplicate of #8"]}
+            for i, a, b in pairs]
+        self.model.results["a#10"] = R(summary="Duplicate of #9 says the model.")
+        r = self.round()
+        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #3"])     # the key's number only
+        self.assertEqual(self.markings("a#3"), [])                                      # the original gets none
+        self.assertTrue(t.is_duplicate_marking(self.markings()[0]))
+        mine = [w for w in r.writes if "a#10" in w]
+        at = mine.index(("comment+", "a#10", "triage"))
+        self.assertEqual(mine[at:], [("comment+", "a#10", "triage"), ("comment+", "a#10", "marker"),
+                                     ("ledger", "a#10", "triage"), ("field", "a#10", "Estimate", 60),
+                                     ("field", "a#10", "Next step", "Reject")])
+        self.assertIn("marked as a duplicate of " + t.ref("a#3"), self.chat(r))
+        self.assertIn("marked as a duplicate of " + t.ref("a#3"), r.ledger[-1]["changes"])
+        self.assertNotIn("Duplicate of #3", self.gh.comment("a#10", t.TRIAGE_MARK))   # never in the record
+
+    def test_a_second_run_or_a_re_triage_posts_no_new_marking(self):
+        self.flag_3()
+        self.round()
+        r = self.round()                                   # --only re-triages: the pair is confirmed again
+        self.gh.issue("a#10")["items"][self.gh.project_id]["fields"] = {"Status": "Backlog", "Product": "P"}
+        r2 = self.round()                                  # a reset: full triage, the pair confirmed again
+        self.assertEqual(len(self.judge.calls), 3)
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")
+        self.assertEqual(len(self.markings()), 1)
+        self.assertEqual(len(self.marking_posts()), 1)
+        self.assertNotIn("marked as a duplicate", r.report + r2.report)
+
+    def test_an_earlier_marking_of_the_same_original_counts_with_or_without_the_marker(self):
+        for body in ("Duplicate of #3", t.DUPLICATE_MARK + "\nDuplicate of #3", "duplicate of #3\n"):
+            with self.subTest(body=body):
+                self.setUp()
+                self.gh.add_comment("a#10", body)
+                self.flag_3()
+                self.round()
+                self.assertEqual(self.marking_posts(), [])
+                self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")
+
+    def test_others_markings_and_markings_of_other_issues_do_not_count(self):
+        self.gh.add_comment("a#10", "Duplicate of #3", author="stranger", association="NONE")
+        self.gh.add_comment("a#10", "Duplicate of #4")
+        self.gh.add_comment("a#10", "I think this is a Duplicate of #3, is it not?")
+        self.flag_3()
+        self.round()
+        self.assertEqual(len(self.marking_posts()), 1)
+
+    def test_an_outside_verdict_on_a_trusted_issue_is_marked(self):
+        self.other(4, author="stranger", association="NONE")
+        self.search(4)
+        self.judge.verdicts[("a#4", "a#10")] = True
+        self.round()
+        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #4"])
+
+    def test_of_several_originals_only_the_chosen_one_is_marked(self):
+        self.other(3)
+        self.other(4)
+        self.search(4, 3)
+        self.judge.verdicts.update({("a#3", "a#10"): True, ("a#4", "a#10"): True})
+        self.round()
+        self.assertEqual(self.markings(), [t.DUPLICATE_MARK + "\nDuplicate of #3"])
+
+    def test_a_pair_only_reported_is_never_marked(self):
+        self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
+        self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="In progress"))
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        self.round()
+        self.assertEqual((self.markings(), self.markings("a#12"), self.marking_posts()), ([], [], []))
+
+    def test_the_other_flagged_issue_is_marked_after_its_record(self):
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        self.assertEqual((self.markings(), self.markings("a#12")), ([], [t.DUPLICATE_MARK + "\nDuplicate of #10"]))
+        self.assertEqual([w for w in r.writes if "a#12" in w and w[0] != "link"],
+                         [("field", "a#12", "Status", "Reject proposed"), ("comment~", "a#12", "triage"),
+                          ("comment+", "a#12", "marker"), ("ledger", "a#12", "duplicate"),
+                          ("field", "a#12", "Next step", "Reject")])
+        self.assertIn("marked as a duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
+
+    def test_a_failed_post_is_not_retried_and_next_step_is_not_written(self):
+        self.flag_3()
+        self.gh.fail("comment-post", "HTTP 502: Bad Gateway", when=lambda cmd: "Duplicate of" in " ".join(cmd))
+        r = self.round()
+        self.assertEqual(len(self.marking_posts()), 1)
+        self.assertEqual(r.sleeps, [])
+        self.assertNotIn("Next step", self.gh.fields("a#10"))
+        self.assertEqual(r.ledger, [])
+        self.assertIsNotNone(self.gh.comment("a#10", t.TRIAGE_MARK))            # the record came first
+
+    def test_a_failed_post_on_the_other_issue_leaves_its_next_step(self):
+        """The residual of this order: its record flags it and Status is Reject proposed, but Next step stays."""
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        self.gh.fail("comment-post", "HTTP 502: Bad Gateway", when=lambda cmd: "Duplicate of" in " ".join(cmd))
+        r = self.round()
+        self.assertEqual(len(self.marking_posts()), 1)
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Brainstorm")
+        self.assertEqual([x["issue"] for x in r.ledger], [10])
+        self.assertIn(f"flagging {t.ref('a#12')} as a probable duplicate failed", self.chat(r))
+
+    def test_a_dry_run_plans_the_marking_and_posts_nothing(self):
+        self.other(4, author="stranger", association="NONE")       # outside text, flagging the trusted a#10
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(4, 12)
+        self.judge.verdicts.update({("a#4", "a#10"): True, ("a#10", "a#12"): True})
+        r = self.round("--dry-run")
+        self.assertEqual((r.writes, self.marking_posts()), ([], []))
+        self.assertIn("marked as a duplicate of " + t.ref("a#4"), self.chat(r))
+        self.assertIn("marked as a duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
+
+    def test_the_next_round_finds_no_priority_trigger_on_either_issue(self):
+        self.flag_3()
+        harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)     # baselines of a#3 and a#10
+        self.round()
+        self.assertEqual(len(self.markings()), 1)
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        entries = r.state["priority"]["issues"]
+        self.assertTrue({"a#3", "a#10"} <= set(entries))
+        self.assertEqual({k: e.get("due") for k, e in entries.items() if e.get("due")}, {})
 
 
 class Rejection(DuplicateTest):
