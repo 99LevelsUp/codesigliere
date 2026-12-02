@@ -102,6 +102,8 @@ QUARANTINE_HOURS = 24
 OUTAGE_ALERT_RUNS = 4          # 4 cron rounds of 15 min = about an hour
 RUN_BUDGET_S = 3000            # Hermes kills no-agent scripts after 3600 s
 MODEL_TIMEOUT_S = 1500
+MIN_MODEL_CALL_S = 300         # the shortest model call ask_model starts; less run time left is an outage
+CALL_MARGIN_S = 120            # run time a model or judge call leaves unused after its timeout
 MODEL_CALL_USD = 0.5           # per-call cap; also the worst case charged before each call
 DAILY_USD_LIMIT = 3.0
 DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outside authors
@@ -968,10 +970,22 @@ def claude(cmd, timeout, cwd, cap, charge, key):
     raise RuntimeError(f"claude -p failed: {detail}")
 
 
+def model_call_fits():
+    """Whether a wave of model calls may start: the run time left holds the shortest call ask_model starts, its
+    margin and, while the duplicate check is on, one judge call after it. A wave that starts later would end in
+    ask_model's Outage, which counts toward the outage alert."""
+    return DEADLINE - time.time() >= MIN_MODEL_CALL_S + CALL_MARGIN_S + (JUDGE_TIMEOUT_S if DUPLICATE_CHECK else 0)
+
+
+def judge_fits():
+    """Whether the run time left holds one judge call and its margin."""
+    return DEADLINE - time.time() >= JUDGE_TIMEOUT_S + CALL_MARGIN_S
+
+
 def ask_model(mode, batch, batch_dir, spend):
     """Returns (results, cost). Every run's cost goes into spend, failed or not."""
-    timeout = int(min(MODEL_TIMEOUT_S, DEADLINE - time.time() - 120))
-    if timeout < 300:
+    timeout = int(min(MODEL_TIMEOUT_S, DEADLINE - time.time() - CALL_MARGIN_S))
+    if timeout < MIN_MODEL_CALL_S:
         raise Outage("run budget exhausted before the model call")
     m = MODES[mode]
     cmd = ["claude", "-p", m.prompt(batch), "--model", MODEL, "--effort", EFFORT, "--restricted",
@@ -1714,7 +1728,7 @@ def judge_pairs(issue, check, run, whole=False):
         return
     for pairs in calls:
         outside = pairs[0]["outside"]
-        if DEADLINE - time.time() < JUDGE_TIMEOUT_S + 120:
+        if not judge_fits():
             check.fail(NO_TIME)
             continue
         if run.over_limit(outside, JUDGE_CALL_USD):
@@ -2204,8 +2218,7 @@ def run_duplicates(run, keys, forced, mirrored):
     for key in keys:
         if not forced and taken == DUP_BACKFILL_PER_RUN:
             break
-        if (run.check_down or _search_down[0] or DEADLINE - time.time() < JUDGE_TIMEOUT_S + 120
-                or run.over_limit(False, JUDGE_CALL_USD)):
+        if run.check_down or _search_down[0] or not judge_fits() or run.over_limit(False, JUDGE_CALL_USD):
             if forced:
                 run.notices.append(f"--only {key}: no room left in this run for the duplicate check")
             break
@@ -3036,7 +3049,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.parallel) as ex:
         pending = list(batches)
         while pending and not stop:
-            if time.time() > DEADLINE - 420 - (JUDGE_TIMEOUT_S if DUPLICATE_CHECK else 0):   # room for the judge
+            if not model_call_fits():
                 log(f"run budget reached; {sum(len(b) for _, b, _ in pending)} issues left for the next run")
                 break
             room = int((DAILY_USD_LIMIT - spent["all"]) // MODEL_CALL_USD)   # worst case per call

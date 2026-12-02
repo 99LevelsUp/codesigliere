@@ -228,10 +228,12 @@ class Pace(unittest.TestCase):
         self.assertGreaterEqual(shipped("SEARCH_INTERVAL_S"), 20)
 
     def test_one_issue_s_searches_past_the_loading_stop_leave_the_first_wave_room(self):
-        # loading starts no issue after DEADLINE - MODEL_TIMEOUT_S, and no wave starts after DEADLINE - 420 -
-        # JUDGE_TIMEOUT_S: the searches of the last issue, version 2 in a project of two repositories, fit between
+        # loading starts no issue after DEADLINE - MODEL_TIMEOUT_S, and no wave starts after DEADLINE -
+        # MIN_MODEL_CALL_S - CALL_MARGIN_S - JUDGE_TIMEOUT_S (model_call_fits): the searches of the last issue,
+        # version 2 in a project of two repositories, fit between
         one_issue = shipped("SEARCH_INTERVAL_S") * 2 * shipped("SEARCH_QUERIES")
-        self.assertLess(one_issue, shipped("MODEL_TIMEOUT_S") - 420 - shipped("JUDGE_TIMEOUT_S"))
+        wave_room = shipped("MIN_MODEL_CALL_S") + shipped("CALL_MARGIN_S") + shipped("JUDGE_TIMEOUT_S")
+        self.assertLess(one_issue, shipped("MODEL_TIMEOUT_S") - wave_room)
 
 def load_tool():
     spec = importlib.util.spec_from_file_location("search_recall", TOOL)
