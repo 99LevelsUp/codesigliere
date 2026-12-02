@@ -1261,6 +1261,58 @@ class Backfill(DuplicateTest):
         self.assertEqual((self.judge.calls, self.checks, r.state["dup_checked"], r.state["fails"]), ([], [], {}, {}))
         self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "search"], [])
 
+    def test_without_room_for_every_pair_the_backfill_judges_none(self):
+        """A part of the pairs would be paid for again in each round while the issue stays due."""
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.other(23, author="stranger", association="NONE")
+        self.finds[21] = [22, 23]
+        self.seed(checked=["a#22", "a#23"])
+        with open(t.STATE) as f:
+            state = json.load(f)
+        state["spend"] = {datetime.now().strftime("%Y-%m-%d"): {"all": 0.0, "outside": t.DAILY_USD_OUTSIDE - 0.1}}
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        for _ in range(2):
+            r = self.backfill()
+            self.assertEqual(self.checks, ["a#21"])
+        self.assertEqual((self.judge.calls, r.state["dup_checked"].get("a#21"), r.state["fails"]), ([], None, {}))
+
+    def test_the_mirrors_are_refreshed_only_for_backfill_work(self):
+        mirror_calls = lambda: [kind for kind, _ in self.gh.calls if kind in ("clone", "git-sync")]  # noqa: E731
+        self.triaged_with_record(21)
+        self.backfill()
+        self.assertEqual(mirror_calls(), ["clone", "clone"])        # repositories a and b
+        self.backfill()
+        self.assertEqual(mirror_calls(), ["clone", "clone"])        # nothing due: no refresh
+
+    def test_a_backfill_that_leaves_the_newer_issue_unflagged_leaves_the_older_due(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.seed(checked=["a#22"])
+        self.finds[21] = [22]
+        self.judge.verdicts[("a#21", "a#22")] = True
+        cid = self.gh.issue("a#22")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        r = self.backfill()
+        self.assertEqual((self.gh.fields("a#22")["Next step"], r.state["dup_checked"].get("a#21")), ("Brainstorm", None))
+        self.assertIn(f"flagging {t.ref('a#22')} as a probable duplicate failed", self.chat(r, "a#21"))
+        r = self.backfill()
+        self.assertEqual(self.gh.fields("a#22")["Next step"], "Reject")
+        self.assertIn("a#21", r.state["dup_checked"])
+
+    def test_a_flag_the_record_cannot_take_is_told_and_the_issue_marked(self):
+        self.triaged_with_record(12)
+        self.other(21)                                              # triaged, but without a record
+        self.finds[21] = [12]
+        self.seed(checked=["a#12"])
+        self.judge.verdicts[("a#12", "a#21")] = True
+        r = self.backfill()
+        self.assertEqual([w for w in r.writes if w[0] != "state"], [])
+        self.assertIn("its triage record cannot take the flag", self.chat(r, "a#21"))
+        self.assertIn("a#21", r.state["dup_checked"])
+
     def test_the_backfill_stops_when_the_judge_has_no_room_left_in_the_run(self):
         self.triaged_with_record(21)
         self.triaged_with_record(22)

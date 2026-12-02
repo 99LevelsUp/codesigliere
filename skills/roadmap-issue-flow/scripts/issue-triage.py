@@ -1582,12 +1582,19 @@ def stats_line(line):
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
-def judge_pairs(issue, check, run):
+def judge_pairs(issue, check, run, whole=False):
     """Judges check's pairs: the trusted ones together, each one with outside text alone (39-R7). Before each call the
     run budget and the worst case of its cost are checked; a call that cannot run, fails or leaves a pair without a
-    valid answer leaves pairs unjudged. An outage propagates."""
+    valid answer leaves pairs unjudged. whole: the worst case of all the calls is checked first, and none runs
+    without room for every one, since a check left incomplete is run again in full. An outage propagates."""
     trusted = [p for p in check.pairs if not p["outside"]]
-    for pairs in ([trusted] if trusted else []) + [[p] for p in check.pairs if p["outside"]]:
+    calls = ([trusted] if trusted else []) + [[p] for p in check.pairs if p["outside"]]
+    outside_calls = len(calls) - bool(trusted)
+    if whole and calls and (run.over_limit(False, len(calls) * JUDGE_CALL_USD)
+                            or (outside_calls and run.over_limit(True, outside_calls * JUDGE_CALL_USD))):
+        check.fail(NO_MONEY)
+        return
+    for pairs in calls:
         outside = pairs[0]["outside"]
         if DEADLINE - time.time() < JUDGE_TIMEOUT_S + 120:
             check.fail(NO_TIME)
@@ -1617,9 +1624,9 @@ def judge_pairs(issue, check, run):
         observe(run, issue, pairs, outside, sum(charged), d.get("num_turns"), time.time() - start)
 
 
-def duplicate_check(issue, cands, run, record=None, rewrite=True):
+def duplicate_check(issue, cands, run, record=None, rewrite=True, whole=False):
     """The duplicate check of an open issue (#39) up to the verdicts. record is the issue's triage record before this
-    run; rewrite: this run replaces it. Never raises for GitHub or the judge: an outage stops the check for the rest of
+    run; rewrite: this run replaces it; whole: judge all pairs or none (judge_pairs). Never raises for GitHub or the judge: an outage stops the check for the rest of
     the run (the run's outage flag is set once) and leaves the issue not checked, with its other writes going on. The
     rejected pairs of the record are carried in any case, so no failure loses one."""
     check = DupCheck()
@@ -1628,7 +1635,7 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True):
         if run.check_down:
             raise Outage(CHECK_DOWN)
         pair_up(issue, cands, run, record, rewrite, check)
-        judge_pairs(issue, check, run)
+        judge_pairs(issue, check, run, whole)
     except Outage as e:
         if not run.check_down:
             run.check_down = True
@@ -2031,12 +2038,13 @@ def check_only(issue, cands, complete, run):
     from its record (flag_in_record; one whose record cannot take the flag is told in the report), the other issue of
     a pair it is the original of flagged the same way (flag_others), the pairs of two analysed issues only reported in
     its record (report_in_record). Its own record is otherwise left as it is, also when the check did not complete:
-    that record never claimed a check (C16). An incomplete candidate search counts as an incomplete check. Returns
+    that record never claimed a check (C16). An incomplete candidate search counts as an incomplete check, and the
+    judge runs for all pairs or none, so an issue that stays due is not paid for twice. Returns
     (whether the check completed and every flag went through, its problems, whether it found anything); raises on a
     failed read or write of the issue itself."""
     key = issue["key"]
     found = find_comment(issue, TRIAGE_MARK)
-    check = duplicate_check(issue, cands, run, found and found[1], rewrite=False)
+    check = duplicate_check(issue, cands, run, found and found[1], rewrite=False, whole=True)
     if not complete:
         check.fail("the candidate search was incomplete")
     flagged = flagged_pairs(check, key)
