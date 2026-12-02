@@ -379,6 +379,13 @@ class JudgeProcess(unittest.TestCase):
         self.assertEqual(self.ask(answer), answer)
         self.assertEqual(self.charged, [0.12])
 
+    def test_an_outside_call_is_charged_its_own_cap_when_killed(self):
+        def killed(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, 240)
+        with mock.patch.object(t.subprocess, "run", killed), self.assertRaises(RuntimeError):
+            t.ask_judge([pair(1, "a#3", "a#10", outside=True)], self.charged.append)
+        self.assertEqual(self.charged, [t.JUDGE_OUTSIDE_CALL_USD])
+
     def test_failures_charged_and_outages_told_apart(self):
         cap = t.JUDGE_CALL_USD
         cases = [
@@ -417,7 +424,7 @@ class Budget(DuplicateTest):
         cap = t.JUDGE_CALL_USD
         room = max(cap + 0.05, t.MODEL_CALL_USD)        # after the model's 0.02: the model's and one judge's worst case
         self.spent_before(t.DAILY_USD_LIMIT - 0.02 - room, 0.0)
-        self.judge.cost = room - cap + 0.05             # the first call leaves no room for a second one under the limit
+        self.judge.cost = room - t.JUDGE_OUTSIDE_CALL_USD + 0.05     # no room left for the outside call's own cap
         self.other(3)
         self.other(4, author="stranger", association="NONE")     # judged alone after a#3; its share is still empty
         self.search(3, 4)
@@ -427,33 +434,48 @@ class Budget(DuplicateTest):
         self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")     # the issue's other writes go on
 
     def test_an_outside_pair_needs_room_in_the_outside_share(self):
-        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD / 2)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_OUTSIDE_CALL_USD / 2)
         self.other(3)
         self.other(4, author="stranger", association="NONE")
         self.search(3, 4)
         self.round()
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#3", "a#10")]])
-        self.assertIn("daily cost limit", self.block())
+        self.assertIn("daily cost share for outside text", self.block())
 
-    # the judge's worst case is JUDGE_CALL_USD: room for it and 0.05 lets the call run, room 0.05 short of it does
-    # not. The model's cap lies more than 0.05 away, so a check against MODEL_CALL_USD fails one of the two tests.
+    def test_the_outside_cap_is_the_owner_s_and_three_outside_calls_fit_the_share(self):
+        """The owner's decision of 02.12.2026 (#39, #46): an outside pair is judged alone under its own cap of 0.30
+        USD (calibration 0.016 USD per outside pair), and a trusted batch keeps 0.70."""
+        self.assertEqual((t.JUDGE_CALL_USD, t.JUDGE_OUTSIDE_CALL_USD), (0.70, 0.30))
+        self.assertLessEqual(3 * t.JUDGE_OUTSIDE_CALL_USD, t.DAILY_USD_OUTSIDE)
+
+    def test_an_outside_call_runs_and_is_charged_under_its_own_cap(self):
+        self.other(3)
+        self.other(4, author="stranger", association="NONE")
+        self.search(3, 4)
+        self.round()
+        caps = {tuple(listed(c)): c["cmd"][c["cmd"].index("--max-budget-usd") + 1] for c in self.judge.calls}
+        self.assertEqual(caps, {(("a#3", "a#10"),): str(t.JUDGE_CALL_USD), (("a#4", "a#10"),): str(t.JUDGE_OUTSIDE_CALL_USD)})
+
+    # the judge's worst case is its own cap, JUDGE_OUTSIDE_CALL_USD for an outside pair: room for it and 0.05 lets the
+    # call run, room 0.05 short of it does not. The other caps lie more than 0.05 away, so a check against either
+    # fails one of the two tests.
 
     def test_the_judge_s_worst_case_is_its_own_cap(self):
-        self.assertGreater(abs(t.JUDGE_CALL_USD - t.MODEL_CALL_USD), 0.05)
-        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD - 0.05)
+        for other in (t.MODEL_CALL_USD, t.JUDGE_CALL_USD):
+            self.assertGreater(abs(t.JUDGE_OUTSIDE_CALL_USD - other), 0.05)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_OUTSIDE_CALL_USD - 0.05)
         self.other(4, author="stranger", association="NONE")
         self.search(4)
         self.round()
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#4", "a#10")]])
 
     def test_less_room_than_the_judge_s_cap_skips_the_call(self):
-        self.assertGreater(abs(t.JUDGE_CALL_USD - t.MODEL_CALL_USD), 0.05)
-        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_CALL_USD + 0.05)
+        self.spent_before(0.0, t.DAILY_USD_OUTSIDE - t.JUDGE_OUTSIDE_CALL_USD + 0.05)
         self.other(4, author="stranger", association="NONE")
         self.search(4)
         self.round()
         self.assertEqual(self.judge.calls, [])
-        self.assertIn("daily cost limit", self.block())
+        self.assertIn("daily cost share for outside text", self.block())
 
     def test_outside_calls_charge_the_outside_share_and_a_failed_call_is_charged(self):
         self.other(3)
@@ -462,8 +484,8 @@ class Budget(DuplicateTest):
         self.judge.errors = [None, "garbage"]      # the trusted call answers, the outside one fails
         r = self.round()
         spent = self.spent(r)
-        self.assertAlmostEqual(spent["all"], 0.02 + 0.05 + t.JUDGE_CALL_USD)
-        self.assertAlmostEqual(spent["outside"], t.JUDGE_CALL_USD)
+        self.assertAlmostEqual(spent["all"], 0.02 + 0.05 + t.JUDGE_OUTSIDE_CALL_USD)
+        self.assertAlmostEqual(spent["outside"], t.JUDGE_OUTSIDE_CALL_USD)
         self.assertIn("the judge failed", self.block())
         lines = stats()
         self.assertEqual([(line["outside"], "error" in line) for line in lines], [(False, False), (True, True)])
@@ -1003,12 +1025,39 @@ class Marking(DuplicateTest):
         self.round()
         self.assertEqual(len(self.marking_posts()), 1)
 
-    def test_an_outside_verdict_on_a_trusted_issue_is_marked(self):
+    def test_a_verdict_on_outside_text_flags_but_the_marking_waits_for_the_owner(self):
+        """The owner's decision of 02.12.2026 (#39): the flag and Next step Reject stand, the bare marking is not
+        posted; the record's line of the pair and the chat line say that it waits for the owner."""
         self.other(4, author="stranger", association="NONE")
         self.search(4)
         self.judge.verdicts[("a#4", "a#10")] = True
-        self.round()
-        self.assertEqual(self.markings(), ["Duplicate of #4"])
+        r = self.round()
+        self.assertEqual((self.markings(), self.marking_posts()), ([], []))
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")
+        self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#4", "Parser issue 4", "yes",
+                                                                          "open, outside author") + t.MARK_HELD)
+        self.assertIn(t.MARK_HELD.lstrip("; "), self.chat(r))
+        self.assertNotIn("marked as a duplicate", r.report)
+
+    def test_the_other_issue_flagged_on_outside_text_waits_for_the_owner_too(self):
+        self.gh.issue("a#10").update(author="stranger", association="NONE")
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        self.assertEqual((self.markings("a#12"), self.marking_posts()), ([], []))
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Reject")
+        self.assertTrue(self.block("a#12").endswith(t.MARK_HELD), self.block("a#12"))
+        self.assertIn(t.MARK_HELD.lstrip("; "), self.chat(r, "a#12"))
+        self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {"a#10": False})
+
+    def test_off_says_nothing_about_a_held_marking(self):
+        self.other(4, author="stranger", association="NONE")
+        self.search(4)
+        self.judge.verdicts[("a#4", "a#10")] = True
+        with mock.patch.object(t, "MARK_DUPLICATES", False):
+            r = self.round()
+        self.assertNotIn(t.MARK_HELD.lstrip("; "), self.gh.comment("a#10", t.TRIAGE_MARK) + r.report)
 
     def test_of_several_originals_only_the_chosen_one_is_marked(self):
         self.other(3)
@@ -1067,7 +1116,7 @@ class Marking(DuplicateTest):
         self.judge.verdicts.update({("a#4", "a#10"): True, ("a#10", "a#12"): True})
         r = self.round("--dry-run")
         self.assertEqual((r.writes, self.marking_posts()), ([], []))
-        self.assertIn("marked as a duplicate of " + t.ref("a#4"), self.chat(r))
+        self.assertIn(t.MARK_HELD.lstrip("; "), self.chat(r))                   # outside text: it waits
         self.assertIn("marked as a duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
 
     def test_the_next_round_finds_no_priority_trigger_on_either_issue(self):
@@ -1331,6 +1380,18 @@ class Backfill(DuplicateTest):
             r = self.backfill()
             self.assertEqual(self.checks, ["a#21"])
         self.assertEqual((self.judge.calls, r.state["dup_checked"].get("a#21"), r.state["fails"]), ([], None, {}))
+
+    def test_an_outside_issue_with_three_pairs_gets_its_whole_check_on_a_fresh_day(self):
+        """F1/A1: each outside pair is its own call; three of them fit the outside share with the outside cap."""
+        for n in (22, 23, 24):
+            self.triaged_with_record(n)
+        self.other(21, author="stranger", association="NONE", comments=[harness.comment(record(""))])
+        self.finds[21] = [22, 23, 24]
+        self.seed(checked=["a#22", "a#23", "a#24"])
+        r = self.backfill()
+        self.assertEqual(sorted(listed(c) for c in self.judge.calls),
+                         [[("a#21", "a#22")], [("a#21", "a#23")], [("a#21", "a#24")]])
+        self.assertIn("a#21", r.state["dup_checked"])
 
     def test_the_mirrors_are_refreshed_only_for_backfill_work(self):
         mirror_calls = lambda: [kind for kind, _ in self.gh.calls if kind in ("clone", "git-sync")]  # noqa: E731

@@ -35,7 +35,8 @@ The duplicate check (full mode, backfill, duplicate-only run) pairs an issue wit
 issues, open and in its repository, and asks a separate judge without tools for a validated yes/no per pair; a
 pair with outside text is judged alone, and every judge call is logged in MODEL_STATS. A probable duplicate gets
 Next step Reject, a script-built flag block at the top of its triage record naming its original, the relates-to
-link and, while MARK_DUPLICATES is on, one bare "Duplicate of #N" comment built from the validated key. The owner's
+link and, while MARK_DUPLICATES is on, one bare "Duplicate of #N" comment built from the validated key, unless the
+verdict rested on outside text: that marking waits for the owner. The owner's
 rejections are read from GitHub: a pair named in a record is not flagged again, and each round records the pairs
 of an issue the owner took out of Reject.
 
@@ -43,7 +44,8 @@ The model is Claude Haiku under `claude --restricted` (read-only file tools, no 
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
 withholds the text of outside authors' candidate issues and neutralises what it posts. These rules
 are enforced by this file: milestones are never touched; Priority is filled when empty, derived on umbrellas and
-changed on a leaf only for a re-evaluation trigger that fired, never set on Reject;
+changed on a leaf only for a re-evaluation trigger that fired, never set on Reject, at most P2 for a thread with outside
+authors unless the owner's own words in it decide;
 Status is written only when empty, Backlog -> Reject proposed, Backlog -> Needs decision for an
 outside author's idea, and on umbrellas; Next step is written last because it marks an issue as
 triaged; an issue with any outside author in its thread is analysed alone.
@@ -69,7 +71,9 @@ ISSUE_TYPES = ("Bug", "Feature", "Task")
 PRIORITIES = ("P1", "P2", "P3", "P4")
 # what a Priority from triage rests on, in this order (an earlier basis wins), with the record's words for each
 PRIORITY_BASES = {"owner": "the owner's words", "strategy": "the strategy", "nature": "the nature of the issue"}
-OUTSIDE_TOP_PRIORITY = "P2"     # the most urgent Priority triage gives a thread with outside authors in Needs decision
+# the most urgent Priority triage gives a thread with outside authors, in every Status, unless the owner's own words
+# in it decide (owner's decision of 02.12.2026, #46)
+OUTSIDE_TOP_PRIORITY = "P2"
 # project fields the script needs, with the options it writes (None: not a single-select field; Priority: one
 # option per level, checked by discover)
 REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
@@ -127,8 +131,11 @@ STAMP_COMMENTS = 30            # comments whose updatedAt counts in an issue's s
 DUPLICATE_CHECK = True
 JUDGE_MODEL, JUDGE_EFFORT = "opus", "high"     # the pair judge (owner's decision of 01.12.2026)
 JUDGE_TIMEOUT_S = 240          # one judge call; while the check is on, the last wave leaves this much more time
-JUDGE_CALL_USD = 0.70          # per-call cap of the judge (twice the calibration's largest, 02.12.2026); also its
-                               # worst case charged before each call
+JUDGE_CALL_USD = 0.70          # per-call cap of the judge for trusted pairs (twice the calibration's largest,
+                               # 02.12.2026); also its worst case charged before each call
+# per-call cap of a pair with outside text, judged alone (owner's decision of 02.12.2026, #39; calibration 0.016 USD per
+# outside pair): three such calls fit the outside share
+JUDGE_OUTSIDE_CALL_USD = 0.30
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
 DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate check they never had (39-R18): slow, continuous
@@ -1010,16 +1017,23 @@ def ask_model(mode, batch, batch_dir, spend):
     return d["structured_output"]["issues"], d.get("total_cost_usd") or 0.0
 
 
+def judge_cap(outside):
+    """The per-call cap of a judge call, with or without outside text."""
+    return JUDGE_OUTSIDE_CALL_USD if outside else JUDGE_CALL_USD
+
+
 def ask_judge(pairs, charge):
     """One call of the pair judge (KTD9): no tools, no repository, an empty working directory, the texts inline in
-    the prompt. Returns claude's JSON answer; its cost goes to charge, failed or not, as in ask_model."""
+    the prompt, the cap of judge_cap. Returns claude's JSON answer; its cost goes to charge, failed or not, as in
+    ask_model."""
+    cap = judge_cap(pairs[0]["outside"])
     cmd = ["claude", "-p", prompt_judge(pairs), "--model", JUDGE_MODEL, "--effort", JUDGE_EFFORT, "--restricted",
            "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-           "--max-turns", "3", "--max-budget-usd", str(JUDGE_CALL_USD), "--output-format", "json",
+           "--max-turns", "3", "--max-budget-usd", str(cap), "--output-format", "json",
            "--json-schema", schema(FIELDS_JUDGE, "pairs")]
     os.makedirs(CONTEXT, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="judge-", dir=CONTEXT) as cwd:
-        return claude(cmd, JUDGE_TIMEOUT_S, cwd, JUDGE_CALL_USD, charge, "pairs")
+        return claude(cmd, JUDGE_TIMEOUT_S, cwd, cap, charge, "pairs")
 
 
 # rendering what gets posted
@@ -1201,19 +1215,31 @@ def priority_level(name):
     return level[0] if level and level[0] in PRIORITIES else None
 
 
-def decide_priority(current, r, triggers, trusted, status, next_step, names):
+# the record's words for the basis "owner" when the thread holds no words of the owner (46-R2a, R8): the script does
+# not take the model's word for them
+UNVERIFIED_OWNER = "the owner's words, named by the model, but the thread holds none of his"
+
+
+def decide_priority(current, r, triggers, trusted, owner_spoke, status, next_step, names):
     """The Priority after a model's evaluation, as (level to write or None, rows of the record's Decisions table,
-    change for the report or None). current is the issue's level, triggers ({id: what changed}) fired for it, status
-    is its Status after this run's writes, names maps the levels to the board's options. An empty Priority is
-    filled; a value changes only when the model names a trigger that fired. A thread with outside authors gets at
-    most OUTSIDE_TOP_PRIORITY while it waits in Needs decision, and Reject sets nothing: the owner decides it."""
+    change for the report or None). current is the issue's level, triggers ({id: what changed}) fired for it,
+    owner_spoke whether the thread holds words the owner wrote himself (see owner_spoke()), status its Status after
+    this run's writes, names maps the levels to the board's options. An empty Priority is filled; a value changes
+    only when the model names a trigger that fired. The basis "owner" counts only where the owner wrote in the thread
+    (the script checks that his words exist, not what they say). A thread with outside authors gets at most
+    OUTSIDE_TOP_PRIORITY in every Status unless that basis counts (owner's decision of 02.12.2026, #46), and Reject
+    sets nothing: the owner decides it."""
     if next_step == "Reject":
         return None, [f"| Priority | {names.get(current, 'none')} | not set: the owner decides the rejection |"], None
-    level, basis = r["priority"], PRIORITY_BASES[r["priority_basis"]]
+    owner_basis = r["priority_basis"] == "owner"
+    level = r["priority"]
+    basis = UNVERIFIED_OWNER if owner_basis and not owner_spoke else PRIORITY_BASES[r["priority_basis"]]
     why = f"{basis}: {cell(r['priority_reason'])}"
-    if not trusted and status == NEEDS_DECISION and PRIORITIES.index(level) < PRIORITIES.index(OUTSIDE_TOP_PRIORITY):
+    if not (trusted or (owner_basis and owner_spoke)) and \
+            PRIORITIES.index(level) < PRIORITIES.index(OUTSIDE_TOP_PRIORITY):
         level = OUTSIDE_TOP_PRIORITY
-        why += f" (capped at {names[level]}: the thread includes outside authors and waits for the owner)"
+        why += (f" (capped at {names[level]}: the thread includes outside authors, and no words of the owner set its "
+                "urgency)")
     row = f"| Priority | **{names[level]}** | {why} |"
     if current is None:
         return level, [row], f"Priority none->{names[level]} ({basis})"
@@ -1523,6 +1549,7 @@ TAKEN_OUT = "the owner took this issue out of Reject"
 CHECK_DOWN = "an outage stopped the duplicate check for this run"
 NO_TIME = "too little run time was left for the judge"
 NO_MONEY = "the daily cost limit was reached"
+NO_OUTSIDE_MONEY = "the daily cost share for outside text was reached"
 NOT_DUPLICATE_RE = re.compile(r"\bnot a duplicate of\s+((?:[\w.-]+/)?[\w.-]*#\d+)", re.I)
 
 
@@ -1736,25 +1763,34 @@ def stats_line(line):
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
+def no_money(run, trusted_usd, outside_usd):
+    """Why the day's spend leaves no room for judge calls whose worst cases are trusted_usd and outside_usd (the
+    outside ones also count toward the outside share), or None."""
+    if run.over_limit(False, trusted_usd + outside_usd):
+        return NO_MONEY
+    return NO_OUTSIDE_MONEY if outside_usd and run.over_limit(True, outside_usd) else None
+
+
 def judge_pairs(issue, check, run, whole=False):
     """Judges check's pairs: the trusted ones together, each one with outside text alone (39-R7). Before each call the
-    run budget and the worst case of its cost are checked; a call that cannot run, fails or leaves a pair without a
-    valid answer leaves pairs unjudged. whole: the worst case of all the calls is checked first, and none runs
-    without room for every one, since a check left incomplete is run again in full. An outage propagates."""
+    run budget and the worst case of its cost (judge_cap) are checked; a call that cannot run, fails or leaves a pair
+    without a valid answer leaves pairs unjudged. whole: the worst case of all the calls is checked first, and none
+    runs without room for every one, since a check left incomplete is run again in full. An outage propagates."""
     trusted = [p for p in check.pairs if not p["outside"]]
     calls = ([trusted] if trusted else []) + [[p] for p in check.pairs if p["outside"]]
     outside_calls = len(calls) - bool(trusted)
-    if whole and calls and (run.over_limit(False, len(calls) * JUDGE_CALL_USD)
-                            or (outside_calls and run.over_limit(True, outside_calls * JUDGE_CALL_USD))):
-        check.fail(NO_MONEY)
+    why = whole and calls and no_money(run, bool(trusted) * JUDGE_CALL_USD, outside_calls * JUDGE_OUTSIDE_CALL_USD)
+    if why:
+        check.fail(why)
         return
     for pairs in calls:
         outside = pairs[0]["outside"]
         if not judge_fits():
             check.fail(NO_TIME)
             continue
-        if run.over_limit(outside, JUDGE_CALL_USD):
-            check.fail(NO_MONEY)
+        why = no_money(run, 0, JUDGE_OUTSIDE_CALL_USD) if outside else no_money(run, JUDGE_CALL_USD, 0)
+        if why:
+            check.fail(why)
             continue
         charged, start = [], time.time()
 
@@ -1854,9 +1890,22 @@ def chat_reason(p, key):
             f"{plain('; '.join(v['additions']), 300) or 'nothing'}")
 
 
+# the end of the chosen original's line when its pair rested on outside text: the flag stands, the marking is not
+# posted (owner's decision of 02.12.2026, #39)
+MARK_HELD = "; the duplicate marking waits for the owner: the verdict rested on outside text"
+
+
+def marking_held(p):
+    """Whether the duplicate marking for the chosen pair p waits for the owner: the marking is on and the verdict
+    rested on outside text."""
+    return MARK_DUPLICATES and p["outside"]
+
+
 def flag_groups(pairs, key):
     """The block's groups that flag the issue behind key: its chosen original, then the others."""
     lines = [dup_line(p, key) for p in pairs]
+    if marking_held(pairs[0]):
+        lines[0] += MARK_HELD
     return [[DUP_FLAGGED, lines[:1]]] + ([[DUP_ALSO, lines[1:]]] if lines[1:] else [])
 
 
@@ -1930,12 +1979,12 @@ def flag_in_record(pairs, run):
     next_step = f"Next step {s['next_step'] or 'none'}->Reject"
     if run.dry:
         save_dry(s, body)
-        mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
+        mark_or_hold(s, pairs[0], run, changes)
     else:
         run.edit_record(s, found[0], body)
         changes.append("triage comment updated")
         clear_pending(s, run)
-        mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
+        mark_or_hold(s, pairs[0], run, changes)
         write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
                           status=s["status"], next_step="Reject"), changes + [next_step])
         set_field(s, "Next step", option="Reject")
@@ -1949,6 +1998,15 @@ def marked_numbers(comments):
     """The issue numbers that trusted comments mark this issue a duplicate of, with or without a marker line."""
     return {int(m.group(1)) for c in comments if c.get("author_association") in TRUSTED_AUTHORS
             for m in [DUPLICATE_MARKING_RE.fullmatch((c.get("body") or "").strip())] if m}
+
+
+def mark_or_hold(issue, p, run, changes):
+    """The duplicate marking for the chosen pair p of the flagged issue (mark_duplicate), or, where marking_held, the
+    note that it waits for the owner."""
+    if marking_held(p):
+        changes.append(MARK_HELD[2:])
+    else:
+        mark_duplicate(issue, p["original"]["key"], run, changes)
 
 
 def mark_duplicate(issue, original, run, changes):
@@ -2073,8 +2131,8 @@ def apply_full(issue, r, cands, run, rec):
     elif status == BACKLOG and outside_idea:
         status = NEEDS_DECISION
     priority, priority_rows, priority_change = decide_priority(
-        issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"], status, r["next_step"],
-        proj(issue).priorities)
+        issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"], owner_spoke(issue), status,
+        r["next_step"], proj(issue).priorities)
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
@@ -2101,7 +2159,7 @@ def apply_full(issue, r, cands, run, rec):
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
     priority_field = [("Priority", {"option": priority})] if priority else []
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
-    marking = flagged and (lambda: mark_duplicate(issue, flagged[0]["original"]["key"], run, changes))
+    marking = flagged and (lambda: mark_or_hold(issue, flagged[0], run, changes))
     changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None)
     run.threads.pop(key, None)
     if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
@@ -2182,7 +2240,7 @@ def report_in_record(issue, pairs, run):
     return changes
 
 
-RUN_WIDE = (NO_TIME, NO_MONEY, CHECK_DOWN)        # problems of the run, not of the issue
+RUN_WIDE = (NO_TIME, NO_MONEY, NO_OUTSIDE_MONEY, CHECK_DOWN)        # problems of the run, not of the issue
 
 
 def check_only(issue, cands, complete, run):
@@ -2332,7 +2390,8 @@ def apply_priority(issue, r, cands, run, rec):
     issue without a triage record or without its Decisions table gets the rows in its ledger line instead. A kept
     value writes nothing."""
     level, rows, change = decide_priority(issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"],
-                                          issue["status"], issue["next_step"], proj(issue).priorities)
+                                          owner_spoke(issue), issue["status"], issue["next_step"],
+                                          proj(issue).priorities)
     if level is None:
         return []
     found = find_comment(issue, TRIAGE_MARK)
@@ -2486,6 +2545,21 @@ def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def owner_comment(c, owner):
+    """Whether a comment of a loaded issue holds the owner's own words: his login, no marker, not the duplicate
+    marking."""
+    return (c["authorAssociation"] in TRUSTED_AUTHORS and login(c["author"]) == owner
+            and not c["body"].startswith(MARK_PREFIX) and not is_duplicate_marking(c["body"]))
+
+
+def owner_spoke(issue):
+    """Whether a loaded issue's thread holds words the project's owner wrote himself (46-R2a): its body when he is
+    its author, or one of his comments (owner_comment)."""
+    owner = proj(issue).owner
+    return bool((issue["author"] == owner and issue["body"].strip() and not issue["body"].startswith(MARK_PREFIX))
+                or any(owner_comment(c, owner) for c in issue["comments"]))
+
+
 def fingerprint(issue):
     """What the issue-level triggers watch, by trigger id: the title and body, the milestone, the newest step record
     (a marker comment by the owner or a collaborator) and the newest comment of the project's owner without a marker.
@@ -2499,7 +2573,7 @@ def fingerprint(issue):
         if body.startswith(MARK_PREFIX):
             if not body.startswith((TRIAGE_MARK, CLOSED_MARK, ESTIMATES_MARK)):
                 step = body
-        elif login(c["author"]) == proj(issue).owner:
+        elif owner_comment(c, proj(issue).owner):
             words = body
     return {"title-body": digest(f"{issue['title']}\n{issue['body']}"), "issue-milestone": issue["milestone"],
             "step-record": digest(step), "owner-comment": digest(words)}

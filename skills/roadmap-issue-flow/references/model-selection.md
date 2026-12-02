@@ -136,4 +136,6 @@ estimate ranges.
   (verdict unchanged, the injected instructions ignored); eight real pairs 0.059 USD; eight synthetic
   pairs at the 6000-character cap 0.35 USD uncached (stopped by the 0.30 cap) and 0.061 USD cached.
   Open issues are at most 3542 characters today.
-- Per-call cap: `JUDGE_CALL_USD` 0.70 USD, twice the calibration's largest cost.
+- Per-call cap: `JUDGE_CALL_USD` 0.70 USD for a call of trusted pairs, twice the calibration's largest cost;
+  `JUDGE_OUTSIDE_CALL_USD` 0.30 USD for a pair with outside text, judged alone (owner's decision of 02.12.2026, #39:
+  the calibration's outside pair cost 0.016 USD, and three such calls fit the outside share of 1.0 USD).
