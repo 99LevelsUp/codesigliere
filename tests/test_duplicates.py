@@ -6,6 +6,7 @@ the owner's rejection holds.
 
 Standard library only: python3 -m unittest discover -s tests
 """
+import contextlib
 import json
 import os
 import re
@@ -853,6 +854,25 @@ class RecordParsers(unittest.TestCase):
         self.assertEqual(t.next_row(owner_edit).group(1), "Brainstorm")       # a row outside the table is not it
 
 
+@contextlib.contextmanager
+def stale_threads(name, keys):
+    """The run's read of each thread that t.<name> edits (keys of its arguments) seeded stale before the real call;
+    yields the seeded keys and, per call, those the call left in the cache (Run.edit_record must drop them)."""
+    real, seeded, left = getattr(t, name), [], []
+
+    def wrapped(*args):
+        run, ks = args[-1], keys(*args)
+        for k in ks:
+            run.threads[k] = [{"body": "stale", "author": {"login": "nobody"}}]
+        seeded.extend(ks)
+        try:
+            return real(*args)
+        finally:
+            left.extend(k for k in ks if k in run.threads)
+    with mock.patch.object(t, name, wrapped):
+        yield seeded, left
+
+
 class OtherIssues(DuplicateTest):
     """The other issue of a pair is flagged in its existing record (the newer candidate, or the unanalysed one), a pair
     of two analysed issues is only reported, and of several originals the oldest analysed one wins."""
@@ -910,6 +930,16 @@ class OtherIssues(DuplicateTest):
         r = self.round()
         self.assertEqual((self.gh.fields("a#10")["Next step"], r.state["fails"], r.state["dup_flags"]), ("Brainstorm", {}, {}))
         self.assertIn(f"flagging {t.ref('a#12')} as a probable duplicate failed", self.chat(r))
+
+    def test_a_flag_in_the_other_record_drops_the_run_s_read_of_its_thread(self):
+        """A later duplicate check in the same run reads the record as written."""
+        self.triaged_with_record(12)
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        with stale_threads("flag_in_record", lambda pairs, run: [pairs[0]["duplicate"]["key"]]) as (seeded, left):
+            self.round()
+        self.assertEqual((seeded, left), (["a#12"], []))
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Reject")
 
     def test_a_flag_edits_only_the_record_s_own_sections(self):
         """S3: a record whose model fields imitate its headings and its Next step row is flagged where the script's
@@ -1043,6 +1073,14 @@ class Observation(DuplicateTest):
         r = self.pass_round()
         self.assertNotIn("a#10 ", r.report)
         self.assertEqual(len(self.outcomes()), 1)
+
+    def test_recording_the_owner_s_rejection_drops_the_run_s_read_of_the_thread(self):
+        self.flagged_round()
+        self.gh.issue("a#10")["items"][self.gh.project_id]["fields"].update({"Status": "Backlog", "Next step": "Brainstorm"})
+        with stale_threads("observe_flags", lambda run: list(run.state["dup_flags"])) as (seeded, left):
+            self.pass_round()
+        self.assertEqual((seeded, left), (["a#10"], []))
+        self.assertIn(t.DUP_REJECTED, self.gh.comment("a#10", t.TRIAGE_MARK))
 
     def test_a_flag_still_standing_or_a_reset_waits_and_no_marking_means_no_reminder(self):
         self.flagged_round()
@@ -1844,6 +1882,17 @@ class Backfill(DuplicateTest):
         self.assertEqual(t.dup_named(self.gh.comment("a#21", t.TRIAGE_MARK)), {})
         self.assertIn(("link", "a#12", "a#21"), r.writes)
         self.assertIn("probable duplicate of " + t.ref("a#21"), self.chat(r, "a#12"))
+
+    def test_a_report_in_the_record_drops_the_run_s_read_of_its_thread(self):
+        """A later duplicate check in the same run reads the record as written."""
+        self.triaged_with_record(12, Status="In progress")
+        self.triaged_with_record(21, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
+        self.finds[21] = [12]
+        self.judge.verdicts[("a#12", "a#21")] = True
+        with stale_threads("report_in_record", lambda issue, pairs, run: [issue["key"]]) as (seeded, left):
+            self.only("a#21")
+        self.assertEqual((seeded, left), (["a#21"], []))
+        self.assertIn(t.DUP_REPORTED, self.gh.comment("a#21", t.TRIAGE_MARK))
 
     def test_mode_duplicates_only_reports_two_analysed_issues(self):
         self.triaged_with_record(12, Status="In progress")
