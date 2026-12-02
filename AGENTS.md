@@ -44,7 +44,8 @@ Work on this repository follows the skill it contains: `skills/roadmap-issue-flo
   (Bug / Feature / Task); the project Status shows whether it passed the Ready gate.
 - Each item or bundle: own branch and worktree, tests that fail without the fix, a PR with
   `Closes #N`, gates ce-simplify-code then ce-code-review (ce-doc-review for documents), green CI.
-- Priority, milestones, merging, closing and releases are the owner's decisions.
+- Milestones, merging, closing and releases are the owner's decisions. Priority is set by triage,
+  and the owner steers it through urgency in the issue text.
 
 ## Checks
 

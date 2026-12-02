@@ -28,7 +28,8 @@ only picks among them, any number.
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
 withholds the text of outside authors' candidate issues and neutralises what it posts. These rules
-are enforced by this file (tests cover the configuration and some pure functions): Priority and milestone are never touched;
+are enforced by this file: milestones are never touched; Priority is filled when empty, derived on umbrellas and
+changed on a leaf only for a re-evaluation trigger that fired, never set on Reject;
 Status is written only when empty, Backlog -> Reject proposed, Backlog -> Needs decision for an
 outside author's idea, and on umbrellas; Next step is written last because it marks an issue as
 triaged; an issue with any outside author in its thread is analysed alone.
