@@ -24,18 +24,30 @@ assert _spec and _spec.loader
 t = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(t)
 
+LIVE_DATA = os.path.expanduser("~/.hermes/data")
 DATA = tempfile.mkdtemp(prefix="triage-test-")
 atexit.register(shutil.rmtree, DATA, True)
-_live_home = t.HOME
+if (DATA + os.sep).startswith(LIVE_DATA + os.sep):
+    raise RuntimeError(f"the temporary directory {DATA} lies inside the live data {LIVE_DATA}")
+
+
+def redirect(path):
+    """path under ~/.hermes/data, mapped to the same place under DATA; anything else is refused."""
+    if not path.startswith(LIVE_DATA + os.sep):
+        raise ValueError(f"{path} is not under {LIVE_DATA}; redirect it explicitly")
+    return DATA + path[len(LIVE_DATA):]
+
+
 for _name in PATHS:
-    _value = getattr(t, _name)
-    setattr(t, _name, DATA + _value[len(_live_home):])
+    setattr(t, _name, redirect(getattr(t, _name)))
+os.makedirs(t.HOME)
 # the default argument was bound to the live path when the function was defined
 t.load_config.__defaults__ = (t.CONFIG,)
 
 
-class ExternalCall(AssertionError):
-    """A test reached a real process (gh, git or claude); fake run, gh, gql or ask_model instead."""
+class ExternalCall(BaseException):
+    """A test reached a real process (gh, git or claude); fake run, gh, gql or ask_model instead.
+    Not an Exception, so the script's `except Exception` cannot swallow it inside a whole round."""
 
 
 def _refuse(cmd, **kwargs):

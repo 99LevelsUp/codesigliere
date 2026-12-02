@@ -16,7 +16,8 @@ from unittest import mock
 import harness
 
 t = harness.t
-LIVE = os.path.expanduser("~/.hermes/data")
+LIVE = os.path.expanduser("~/.hermes")
+LIVE_DATA = os.path.join(LIVE, "data")
 FENCE_BEGIN = "===== BEGIN UNTRUSTED TEXT"
 FENCE_END = "===== END UNTRUSTED TEXT ====="
 ZW = "​"
@@ -56,17 +57,44 @@ class Foundation(unittest.TestCase):
     """The loaded module can never reach live data, real time or a real process."""
 
     def test_every_path_points_into_the_test_directory(self):
-        for name in ("HOME", "CONFIG", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG"):
+        for name in harness.PATHS:
             with self.subTest(name=name):
                 path = getattr(t, name)
-                self.assertTrue(path == harness.DATA or path.startswith(harness.DATA + os.sep), path)
+                self.assertTrue(path.startswith(harness.DATA + os.sep), path)
+        def live(value):        # the temporary directory itself may lie under ~/.hermes (a sandbox's TMPDIR)
+            return (isinstance(value, str) and value.startswith(LIVE)
+                    and not (value + os.sep).startswith(harness.DATA + os.sep))
+
         for name, value in vars(t).items():
             with self.subTest(name=name):
-                if isinstance(value, str):
-                    self.assertFalse(value.startswith(LIVE), f"{name} points into the live data")
-                defaults = getattr(value, "__defaults__", None) if callable(value) else None
-                for d in defaults or ():
-                    self.assertFalse(isinstance(d, str) and d.startswith(LIVE), f"{name}() defaults to live data")
+                self.assertFalse(live(value), f"{name} points into ~/.hermes")
+                if callable(value):
+                    defaults = (getattr(value, "__defaults__", None) or ()) + tuple(
+                        (getattr(value, "__kwdefaults__", None) or {}).values())
+                    for d in defaults:
+                        self.assertFalse(live(d), f"{name}() defaults to ~/.hermes")
+
+    def test_paths_keep_their_place_under_the_data_directory(self):
+        self.assertEqual(t.HOME, os.path.join(harness.DATA, "issue-triage"))
+        self.assertEqual(t.CONFIG, os.path.join(t.HOME, "config.json"))
+        self.assertTrue(os.path.isdir(t.HOME))
+
+    def test_redirect_maps_relative_to_the_data_directory(self):
+        # a constant of another data directory (U11's model-stats.jsonl) must not land in issue-triage's
+        stats = os.path.join(LIVE_DATA, "codesigliere", "model-stats.jsonl")
+        self.assertEqual(harness.redirect(stats), os.path.join(harness.DATA, "codesigliere", "model-stats.jsonl"))
+        for outside in (os.path.join(LIVE, "scripts", "issue-triage.py"), LIVE_DATA + "-old/x", "/tmp/x", LIVE_DATA):
+            with self.subTest(path=outside), self.assertRaises(ValueError):
+                harness.redirect(outside)
+
+    def test_a_refused_process_cannot_be_swallowed(self):
+        # handle_result and run_batch catch Exception; a refused start inside a whole round must still stop it
+        self.assertFalse(issubclass(harness.ExternalCall, Exception))
+        with self.assertRaises(harness.ExternalCall):
+            try:
+                t.run(["git", "log"])
+            except Exception:
+                pass
 
     def test_no_real_process(self):
         harness.reset()
