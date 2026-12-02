@@ -108,3 +108,18 @@ estimate ranges.
   load first, run heavy configs one at a time, stop the loop when a result
   contains "hit your", and rerun only the failed configs after the reset.
   Check `is_error` and `structured_output`, not just `subtype == success`.
+
+## The duplicate judge (#39)
+
+- Model and effort: opus high (`JUDGE_MODEL`, `JUDGE_EFFORT`), by the owner's decision of 01.12.2026
+  (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243): model selection
+  only collects data for now, so the judge runs with a strong model and the higher cost is accepted.
+- Observations: every judge call outside a dry run appends one line to the model statistics (model,
+  effort, cost, pair keys, verdicts). They feed the later evaluation (#68, #79); the general procedure
+  above stays as it is.
+- Calibration (02.12.2026, calls outside triage, raw outputs under `~/.hermes/data/codesigliere/judge/`):
+  three trusted pairs in one call 0.055 USD; an outside pair alone with an injection canary 0.016 USD
+  (verdict unchanged, the injected instructions ignored); eight real pairs 0.059 USD; eight synthetic
+  pairs at the 6000-character cap 0.35 USD uncached (stopped by the 0.30 cap) and 0.061 USD cached.
+  Open issues are at most 3542 characters today.
+- Per-call cap: `JUDGE_CALL_USD` 0.70 USD, twice the calibration's largest cost.

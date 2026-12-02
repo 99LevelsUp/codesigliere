@@ -119,10 +119,11 @@ OUTSIDE_TEXT_HOURS = 24        # a thread with outside authors is re-evaluated f
 BASELINES_PER_RUN = 20         # first fingerprints of issues a round loads: a deploy or a lost state spreads over rounds
 STAMP_COMMENTS = 30            # comments whose updatedAt counts in an issue's stamp: an edit may not move the issue's
 # the duplicate check (#39): its switch also keeps "a duplicate of another open issue" among the Reject reasons while off
-DUPLICATE_CHECK = False
+DUPLICATE_CHECK = True
 JUDGE_MODEL, JUDGE_EFFORT = "opus", "high"     # the pair judge (owner's decision of 01.12.2026)
 JUDGE_TIMEOUT_S = 240          # one judge call; while the check is on, the last wave leaves this much more time
-JUDGE_CALL_USD = 0.30          # per-call cap of the judge; also its worst case charged before each call
+JUDGE_CALL_USD = 0.70          # per-call cap of the judge (twice the calibration's largest, 02.12.2026); also its
+                               # worst case charged before each call
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
 DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate check they never had (39-R18): slow, continuous

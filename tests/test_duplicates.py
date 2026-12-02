@@ -590,6 +590,11 @@ class Observations(DuplicateTest):
 
 
 class Switch(DuplicateTest):
+    def test_shipped_with_the_check_on_and_the_marking_off(self):
+        """39-R9: the owner's decision of 01.12.2026 switches the check on; 39-R16 keeps the marking off until its
+        recorded GitHub test. The harness pins the check off for the other tests, so this reads what the script ships."""
+        self.assertEqual(harness.SHIPPED, {"DUPLICATE_CHECK": True, "MARK_DUPLICATES": False})
+
     def test_off_makes_no_pair_call_and_reads_nothing_more(self):
         self.other(3)
         self.search(3)
