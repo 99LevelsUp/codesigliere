@@ -1351,7 +1351,11 @@ DUP_SECTION_RE = re.compile(r"(### Duplicate check\n\n)(.*?)(\n\n### |\n\n<sub>|
 DUP_REJECTED = "Pairs the owner rejected (not duplicates, never flagged again):"
 # the label of the original that flagged this issue: taking the issue out of Reject rejects the pair
 DUP_FLAGGED = "Probable duplicate of (Next step Reject until the owner decides; taking the issue out of Reject rejects it):"
+DUP_ALSO = "The check also confirmed these originals:"     # the others of several (the oldest analysed one wins)
+DUP_REPORTED = "Probable duplicates, only reported (both issues have an analysis; no Reject):"
 DUP_RELATED = "probable duplicate, see the flag above"      # the flagged issue's related line for its original
+DUP_ORIGINAL_OF = "probable duplicate of this issue (the duplicate check)"     # the original's line for it
+DUP_REPORTED_RELATED = "probable duplicate, only reported, see the duplicate check above"
 TAKEN_OUT = "the owner took this issue out of Reject"
 CHECK_DOWN = "an outage stopped the duplicate check for this run"
 NOT_DUPLICATE_RE = re.compile(r"\bnot a duplicate of\s+((?:[\w.-]+/)?[\w.-]*#\d+)", re.I)
@@ -1406,7 +1410,7 @@ def own_rejections(record, issue, index):
             key = line_key(line[2:])
             if label == DUP_REJECTED:
                 out.setdefault(key, line)
-            elif label == DUP_FLAGGED and left:
+            elif label in (DUP_FLAGGED, DUP_ALSO) and left:
                 out.setdefault(key, rejected_line(key, index, TAKEN_OUT))
     return out
 
@@ -1526,7 +1530,7 @@ def pair_up(issue, cands, run, record, rewrite, check):
         words += [w for w in their_words if key in mention_keys(w, repo)]
         check.pairs.append(dict(id=len(check.pairs) + 1, original=original, duplicate=duplicate,
                                 only_reported=only_reported, outside=me["outside"] or side["outside"], words=words,
-                                verdict=None))
+                                verdict=None, their_record=found and found[1]))
 
 
 def judge_answers(answers, ids):
@@ -1622,44 +1626,138 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True):
     return check
 
 
+def confirmed(check):
+    return [p for p in check.pairs if p["verdict"] and p["verdict"]["duplicate"]]
+
+
 def flagged_pairs(check, key):
-    """The confirmed pairs that flag the issue behind key as a probable duplicate."""
-    return [p for p in check.pairs if p["verdict"] and p["verdict"]["duplicate"] and not p["only_reported"]
-            and p["duplicate"]["key"] == key]
+    """The confirmed pairs that flag the issue behind key as a probable duplicate, the chosen original's first: of
+    several, the oldest analysed one, else the oldest (39-R11); the others follow by age."""
+    pairs = sorted((p for p in confirmed(check) if not p["only_reported"] and p["duplicate"]["key"] == key),
+                   key=lambda p: p["original"]["number"])
+    first = next((p for p in pairs if p["original"]["analysed"]), pairs[0] if pairs else None)
+    return [first, *(p for p in pairs if p is not first)] if first else []
 
 
-def may_hold(p):
-    """Whether the flagged issue's record may hold the judge's reason and additions for pair p (39-R12): the pair
-    holds no outside text, or the flagged issue's own text is outside, so its thread is analysed alone anyway."""
-    return not p["outside"] or p["duplicate"]["outside"]
+def sides(p, key):
+    """(the side of pair p behind key, the other side)."""
+    return (p["original"], p["duplicate"]) if p["original"]["key"] == key else (p["duplicate"], p["original"])
 
 
-def dup_line(p, other):
-    """The block's script-built line for pair p, naming its issue other (a side) like a related line, with whether
-    the verdict rested on outside text, and the judge's reason and additions where may_hold allows. The judge's words
-    are neutralised to one paragraph, so they never start a line of the block."""
-    c, v = other["cand"], p["verdict"]
+def may_hold(p, key):
+    """Whether the record of the issue behind key may hold the judge's reason and additions for pair p (39-R12): the
+    pair holds no outside text, or that issue's own text is outside, so its thread is analysed alone anyway."""
+    return not p["outside"] or sides(p, key)[0]["outside"]
+
+
+def dup_line(p, key):
+    """The block's script-built line for pair p in the record of the issue behind key: the other issue like a related
+    line, whether the verdict rested on outside text, and the judge's reason and additions where may_hold allows. The
+    judge's words are neutralised to one paragraph, so they never start a line of the block."""
+    other, v = sides(p, key)[1], p["verdict"]
+    c = other["cand"]
     line = (f"- {ref(c['key'])} ({c['state']}{', outside author' if c['outside'] else ''}) "
             f"{neutralise(c['title'], 120)}; verdict on outside text: {'yes' if p['outside'] else 'no'}")
-    if may_hold(p):
-        line += f"; reason: {v['reason'].rstrip('. ')}; adds: {'; '.join(v['additions']) or 'nothing'}"
+    if may_hold(p, key):
+        who = "" if p["duplicate"]["key"] == key else ref(p["duplicate"]["key"]) + " "
+        line += f"; reason: {v['reason'].rstrip('. ')}; {who}adds: {'; '.join(v['additions']) or 'nothing'}"
     return line
 
 
-def chat_reason(p, other):
-    """The judge's reason and additions for the owner's chat line, without markup, where the record may not hold them."""
+def chat_reason(p, key):
+    """The judge's reason and additions for the owner's chat line about the record of the issue behind key, without
+    markup, where that record may not hold them."""
     v = p["verdict"]
-    return (f"{ref(other['key'])}: the check's reason: {plain(v['reason'], 300)}; adds: "
+    return (f"{ref(sides(p, key)[1]['key'])}: the check's reason: {plain(v['reason'], 300)}; adds: "
             f"{plain('; '.join(v['additions']), 300) or 'nothing'}")
+
+
+def flag_groups(pairs, key):
+    """The block's groups that flag the issue behind key: its chosen original, then the others."""
+    lines = [dup_line(p, key) for p in pairs]
+    return [[DUP_FLAGGED, lines[:1]]] + ([[DUP_ALSO, lines[1:]]] if lines[1:] else [])
+
+
+def render_groups(groups):
+    return "\n\n".join(label + ("\n\n" if label and lines else "") + "\n".join(lines) for label, lines in groups)
+
+
+def reject_reason(key):
+    return f"probable duplicate of {ref(key)}, see the duplicate check above"
+
+
+NEXT_ROW_RE = re.compile(r"^\| Next step \| \*\*(\w+)\*\* \| (.*) \|$", re.M)
+ALTERNATIVES_RE = re.compile(r"(### Alternatives\n\n)(.*?)(\n\n### )", re.S)
+ALTERNATIVE_NOTE = "it applies if the owner rejects the flag"
+
+
+def flaggable(body):
+    """Whether a triage record can take a flag in place: it has its summary, its Next step row and its alternatives,
+    and no pair flags its issue yet."""
+    return bool(body and "\n\n### Summary\n\n" in body and NEXT_ROW_RE.search(body) and ALTERNATIVES_RE.search(body)
+                and not any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in dup_groups(body)))
+
+
+def flag_in_record(pairs, run):
+    """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen
+    one) in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says
+    Reject, its old Next step and reason become the first alternative, its related line for each original is
+    script-built. Then, as in full mode: the links, Status Backlog -> Reject proposed, the record, the ledger, and Next
+    step Reject last; Priority is left as it is. A closed issue, an umbrella, one off the board or one without a record
+    that can take the flag is left alone. Returns its report line, or None."""
+    key = pairs[0]["duplicate"]["key"]
+    repo, _, n = key.partition("#")
+    s = load_issue(repo, int(n), lean=True)
+    found = find_comment(s, TRIAGE_MARK)
+    if not (s["open"] and not s["subs_total"] and s["item"] and found and flaggable(found[1])):
+        log(f"{key}: a probable duplicate left alone: its record cannot take the flag")
+        return None
+    body, groups = found[1], dup_groups(found[1])
+    block = render_groups(flag_groups(pairs, key) + groups)
+    body = (DUP_SECTION_RE.sub(lambda m: m.group(1) + block + m.group(3), body, count=1) if groups else
+            body.replace("\n\n### Summary\n\n", f"\n\n{DUP_HEADING}\n\n{block}\n\n### Summary\n\n", 1))
+    row = NEXT_ROW_RE.search(body)
+    body = body[:row.start()] + f"| Next step | **Reject** | {cell(reject_reason(pairs[0]['original']['key']))} |" + \
+        body[row.end():]
+    alternative = f"- **{row.group(1)} (the step before the flag; {ALTERNATIVE_NOTE})**: {row.group(2)}"
+    body = ALTERNATIVES_RE.sub(lambda m: m.group(1) + alternative + (
+        "" if m.group(2) == bullets([]) else "\n" + m.group(2)) + m.group(3), body, count=1)
+    lines = {p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs}
+    m = RELATED_SECTION_RE.search(body)
+    if m:              # the link list is not read here, so no line is dropped
+        body = body[:m.start(2)] + merge_related(m.group(2), list(lines.values()), set(lines), False, (), lines) + \
+            body[m.end(2):]
+    body = finish_body([body])
+    changes = []
+    link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
+                 run, changes)
+    if (s["status"] or BACKLOG) == BACKLOG:
+        set_status(s, REJECT_PROPOSED, run.dry, changes)
+    next_step = f"Next step {s['next_step'] or 'none'}->Reject"
+    if run.dry:
+        save_dry(s, body)
+    else:
+        gh("api", "-X", "PATCH", issues_api(s, "comments", found[0]), "-f", f"body={body}")
+        changes.append("triage comment updated")
+        clear_pending(s, run)
+        run.threads.pop(key, None)
+        write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
+                          status=s["status"], next_step="Reject"), changes + [next_step])
+        set_field(s, "Next step", option="Reject")
+    chat = [chat_reason(p, key) for p in pairs if not may_hold(p, key)]
+    changes += [next_step, f"probable duplicate of {ref(pairs[0]['original']['key'])}", *chat]
+    return f"{key} [duplicate] {plain(s['title'])}: {'; '.join(changes)}"
 
 
 def dup_block(check, key):
     """The script-built duplicate-check block of the record of the issue behind key (39-R12), or "" when there is
-    nothing to say: the original that flagged it, the rejected pairs (those of its earlier record first), and why the
-    check is incomplete."""
-    parts, flagged = [], flagged_pairs(check, key)
-    if flagged:
-        parts.append(DUP_FLAGGED + "\n\n" + dup_line(flagged[0], flagged[0]["original"]))
+    nothing to say: the originals that flagged it, the pairs only reported, the rejected pairs (those of its earlier
+    record first), and why the check is incomplete."""
+    flagged = flagged_pairs(check, key)
+    reported = [dup_line(p, key) for p in confirmed(check) if p["only_reported"]]
+    parts = [render_groups(flag_groups(flagged, key))] if flagged else []
+    if reported:
+        parts.append(DUP_REPORTED + "\n\n" + "\n".join(reported))
     rejected = list(check.carried.values()) + [
         f"- {ref(c['key'])} ({c['state']}) {neutralise(c['title'], 120)}: the owner says it is not a duplicate"
         for c in check.rejected if c["key"] not in check.carried]
@@ -1680,18 +1778,24 @@ def apply_full(issue, r, cands, run, rec):
     found = find_comment(issue, TRIAGE_MARK)
     earlier = earlier_related(found) or ""     # a re-triage keeps the earlier lines
     check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else None
-    flagged = flagged_pairs(check, issue["key"]) if check else []
-    links, chat = {}, []           # the pairs' forced links: key -> (candidate, script-built reason)
+    key = issue["key"]
+    flagged = flagged_pairs(check, key) if check else []
+    # the other issue of a pair is flagged in its existing record after this issue's writes; one without such a
+    # record is left to its own triage, unlinked (39-R12)
+    theirs = [p for p in confirmed(check) if not p["only_reported"] and p["original"]["key"] == key
+              and flaggable(p["their_record"])] if check else []
+    reported = [p for p in confirmed(check) if p["only_reported"]] if check else []
+    links = {}                     # the pairs' forced links: key -> (candidate, script-built reason)
+    for pairs, reason in ((flagged, DUP_RELATED), (theirs, DUP_ORIGINAL_OF), (reported, DUP_REPORTED_RELATED)):
+        for p in pairs:
+            other = sides(p, key)[1]
+            links[other["key"]] = (other["cand"], reason)
+    chat = [chat_reason(p, key) for p in flagged + reported if not may_hold(p, key)]
     if flagged:                    # Reject; triage's own next step becomes the first alternative (39-R10)
-        original = flagged[0]["original"]
         r = dict(r, next_step="Reject", alternatives=[
-            dict(option=f"{r['next_step']} (triage's own choice; it applies if the owner rejects the flag)",
-                 why_not=r["next_step_reason"]), *r["alternatives"]],
-                 next_step_reason=f"probable duplicate of {ref(original['key'])}, see the duplicate check above")
+            dict(option=f"{r['next_step']} (triage's own choice; {ALTERNATIVE_NOTE})", why_not=r["next_step_reason"]),
+            *r["alternatives"]], next_step_reason=reject_reason(flagged[0]["original"]["key"]))
         rec["next_step"] = "Reject"
-        links[original["key"]] = (original["cand"], DUP_RELATED)
-        if not may_hold(flagged[0]):
-            chat.append(chat_reason(flagged[0], original))
     picks = [x for x in picks if x[0]["key"] not in links] + [x for k, x in links.items() if k not in issue["related"]]
     force = {k: related_lines([x], ())[0] for k, x in links.items()}
     dup = dup_block(check, issue["key"]) if check else ""
@@ -1721,7 +1825,9 @@ def apply_full(issue, r, cands, run, rec):
         set_status(issue, status, dry, changes, " (outside idea, owner approves first)" if outside_idea else "")
     changes += [c for c in (f"Estimate={r['minutes']}", priority_change, f"Next step={r['next_step']}") if c]
     if flagged:
-        changes.append(f"probable duplicate of {ref(flagged[0]['original']['key'])}")
+        also = ", ".join(ref(p["original"]["key"]) for p in flagged[1:])
+        changes.append(f"probable duplicate of {ref(flagged[0]['original']['key'])}" + (f" (also {also})" if also else ""))
+    changes += [f"only reported: probable duplicate pair with {ref(sides(p, key)[1]['key'])}" for p in reported]
     body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run, force), note,
                        priority_rows, dup)
     if not dry:
@@ -1730,7 +1836,19 @@ def apply_full(issue, r, cands, run, rec):
     priority_field = [("Priority", {"option": priority})] if priority else []
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
     changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
-    run.threads.pop(issue["key"], None)            # a later check in this run reads the new record
+    run.threads.pop(key, None)                     # a later check in this run reads the new record
+    for p in theirs:               # this issue's writes are done; a failure here must not undo its bookkeeping
+        try:
+            line = flag_in_record([p], run)
+        except RuntimeError as e:
+            log(f"{key}: flagging {p['duplicate']['key']} as its probable duplicate failed: {e}")
+            if isinstance(e, Outage):
+                run.outages.append(("flagging a duplicate", e))
+            line = None
+            changes.append(f"flagging {ref(p['duplicate']['key'])} as a probable duplicate failed")
+        if line:
+            run.report.append(line)
+            changes.append(f"{ref(p['duplicate']['key'])} flagged as its probable duplicate")
     return changes + chat                          # the judge's words for the chat line only, never the record
 
 

@@ -686,6 +686,119 @@ class Flags(DuplicateTest):
         self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": False})
 
 
+class OtherIssues(DuplicateTest):
+    """The other issue of a pair is flagged in its existing record (the newer candidate, or the unanalysed one), a pair
+    of two analysed issues is only reported, and of several originals the oldest analysed one wins."""
+
+    def triaged_with_record(self, n, **fields):
+        self.other(n, comments=[harness.comment(record(""))], fields=triaged(**fields))
+
+    def test_the_newer_candidate_is_flagged_in_its_existing_record(self):
+        self.triaged_with_record(12)
+        self.other(13)                                     # triaged, but without a record
+        self.search(12, 13)
+        self.judge.verdicts.update({("a#10", "a#12"): True, ("a#10", "a#13"): True})
+        r = self.round()
+        self.assertEqual(self.block("a#12"), t.DUP_FLAGGED + "\n\n" + flag_line("a#10", "Parser drops comments") +
+                         "; reason: Compared both texts; adds: nothing")
+        body = self.gh.comment("a#12", t.TRIAGE_MARK)
+        self.assertIn("| Next step | **Reject** | probable duplicate of " + t.ref("a#10"), body)
+        self.assertEqual(self.section("a#12", "Alternatives"), "- **Brainstorm (the step before the flag; it applies "
+                                                               "if the owner rejects the flag)**: One concrete problem.")
+        self.assertEqual(self.section("a#12", "Related issues"),
+                         f"- {t.ref('a#10')} (open) Parser drops comments: probable duplicate, see the flag above")
+        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")          # the checked issue is no duplicate
+        self.assertEqual(self.section("a#10", "Related issues"),
+                         f"- {t.ref('a#12')} (open) Parser issue 12: probable duplicate of this issue (the duplicate check)")
+        tail = r.writes[r.writes.index(("field", "a#10", "Next step", "Brainstorm")) + 1:]
+        self.assertEqual(tail[:4], [("field", "a#12", "Status", "Reject proposed"), ("comment~", "a#12", "triage"),
+                                    ("ledger", "a#12", "duplicate"), ("field", "a#12", "Next step", "Reject")])
+        self.assertIn(("link", "a#10", "a#12"), r.writes)
+        self.assertEqual([w for w in r.writes if "a#13" in w], [])                   # without a record: untouched
+        self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
+
+    def test_a_candidate_already_flagged_is_left_alone(self):
+        self.other(12, comments=[harness.comment(record(t.DUP_FLAGGED + "\n\n" + flag_line("a#5", "Parser issue 5")))],
+                   fields=triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        self.assertEqual([w for w in r.writes if "a#12" in w], [])
+
+    def test_the_analysed_issue_is_the_original_and_the_other_lists_its_additions(self):
+        self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
+        self.triaged_with_record(3)                                   # older, but not analysed
+        self.search(3)
+        self.judge.answers = lambda pairs: [{"id": i, "duplicate": True, "reason": "The same.",
+                                             "additions": ["a parser flag"]} for i, a, b in pairs]
+        self.round()
+        self.assertEqual(self.block("a#3"), t.DUP_FLAGGED + "\n\n" + flag_line("a#10", "Parser drops comments") +
+                         "; reason: The same; adds: a parser flag")
+        self.assertEqual((self.gh.fields("a#3")["Next step"], self.gh.fields("a#10")["Next step"]), ("Reject", "Brainstorm"))
+
+    def test_both_analysed_is_only_reported(self):
+        self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
+        self.triaged_with_record(12, Status="In progress")
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        self.assertEqual(self.block(), t.DUP_REPORTED + "\n\n" + flag_line("a#12", "Parser issue 12") +
+                         "; reason: Compared both texts; a#" + ZW + "12 adds: nothing")       # the newer one adds
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+        self.assertEqual([w for w in r.writes if "a#12" in w], [("link", "a#10", "a#12")])
+        self.assertIn("only reported: probable duplicate pair with " + t.ref("a#12"), self.chat(r))
+
+    def test_both_analysed_is_only_reported_when_the_checked_issue_is_the_newer(self):
+        self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
+        self.triaged_with_record(3, Status="Ready")
+        self.search(3)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        r = self.round()
+        self.assertEqual(self.block(), t.DUP_REPORTED + "\n\n" + flag_line("a#3", "Parser issue 3") +
+                         "; reason: Compared both texts; adds: nothing")
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+        self.assertEqual([w for w in r.writes if "a#3" in w], [("link", "a#10", "a#3")])
+
+    def test_of_several_originals_the_oldest_wins_and_the_others_are_listed(self):
+        self.other(3)
+        self.other(4)
+        self.search(4, 3)
+        self.judge.verdicts.update({("a#3", "a#10"): True, ("a#4", "a#10"): True})
+        r = self.round()
+        self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") +
+                         "; reason: Compared both texts; adds: nothing\n\n" + t.DUP_ALSO + "\n\n" +
+                         flag_line("a#4", "Parser issue 4") + "; reason: Compared both texts; adds: nothing")
+        self.assertTrue({("link", "a#10", "a#3"), ("link", "a#10", "a#4")} <= set(r.writes))
+
+    def test_of_several_originals_the_oldest_analysed_one_wins(self):
+        self.other(3)
+        self.other(12, fields=triaged(Status="Ready"))
+        self.other(13, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
+        self.search(3, 13, 12)
+        self.judge.verdicts.update({("a#3", "a#10"): True, ("a#12", "a#10"): True, ("a#13", "a#10"): True})
+        self.round()
+        groups = t.dup_groups(self.gh.comment("a#10", t.TRIAGE_MARK))
+        self.assertEqual([(label, [t.line_key(x[2:]) for x in lines]) for label, lines in groups],
+                         [(t.DUP_FLAGGED, ["a#12"]), (t.DUP_ALSO, ["a#3", "a#13"])])
+
+    def test_a_dry_run_writes_nothing_and_previews_both_records(self):
+        self.other(3)
+        self.triaged_with_record(12)
+        self.search(3, 12)
+        self.judge.verdicts.update({("a#3", "a#10"): True, ("a#10", "a#12"): True})
+        r = self.round("--dry-run")
+        self.assertEqual(r.writes, [])
+        previews = {}
+        for key in ("a#10", "a#12"):
+            with open(os.path.join(t.HOME, "dry", key.replace("#", "-") + ".md")) as f:
+                previews[key] = f.read()
+        self.assertEqual(t.dup_named(previews["a#10"]), {"a#3": False})
+        self.assertEqual(t.dup_named(previews["a#12"]), {"a#10": False})
+        self.assertIn("| Next step | **Reject** |", previews["a#12"])
+        self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
+
+
 class Rejection(DuplicateTest):
     """The owner's rejection is read from GitHub: the flag block and the flagged issue's fields (39-R4, C6)."""
 
@@ -703,6 +816,18 @@ class Rejection(DuplicateTest):
         self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": True})
         self.assertEqual((self.gh.fields("a#10")["Next step"], self.gh.fields("a#3")["Next step"]),
                          ("Brainstorm", "Brainstorm"))
+
+    def test_taking_the_issue_out_of_reject_rejects_every_original_that_flagged_it(self):
+        self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") + "\n\n" +
+                                           t.DUP_ALSO + "\n\n" + flag_line("a#4", "Parser issue 4")))
+        self.on_board("a#10", Status="Backlog", **{"Next step": "Decide"})
+        self.other(3)
+        self.other(4)
+        self.search(3, 4)
+        self.judge.verdicts.update({("a#3", "a#10"): True, ("a#4", "a#10"): True})
+        self.round()
+        self.assertEqual(self.judge.calls, [])
+        self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": True, "a#4": True})
 
     def test_a_reset_issue_is_checked_again_and_keeps_its_rejected_pairs(self):
         rejected = "- " + t.ref("a#4") + " (open) Parser issue 4: the owner says it is not a duplicate"
