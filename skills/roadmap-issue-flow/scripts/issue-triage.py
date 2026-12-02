@@ -7,8 +7,9 @@ A project that lacks a required field or option is skipped with a notice; the ot
 
 Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
   umbrella   open issue with sub-issues, no model: Estimate = sum of its sub-issues (recursive),
-             Status = its least advanced sub-issue (Needs decision first), Next step empty. When
-             all sub-issues are done it stays In progress until the final check of the whole.
+             Status = its least advanced sub-issue (Needs decision first), Priority = the most urgent
+             of its open sub-issues (kept when none has one), Next step empty. When all sub-issues
+             are done it stays In progress until the final check of the whole.
   full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Next
              step, issue type, labels, related issues, the triage comment and an estimate-history row.
   closed     closed issue whose Next step is not Done: a separate closing record (summary, outcome,
@@ -43,9 +44,10 @@ UMBRELLA_RANK = {NEEDS_DECISION: 0, REJECT_PROPOSED: 0, BACKLOG: 1, READY: 2, IN
 RANK_STATUS = {0: NEEDS_DECISION, 1: BACKLOG, 2: READY, 3: IN_PROGRESS, 4: DONE}
 OPEN_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject")
 ISSUE_TYPES = ("Bug", "Feature", "Task")
+PRIORITIES = ("P1", "P2", "P3", "P4")     # most urgent first: now, next, later, doubtful
 # project fields the script needs, with the options it writes (None: not a single-select field)
 REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
-                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done")}
+                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done"), "Priority": PRIORITIES}
 BASE_LABELS = {
     "documentation": "the work is mainly documentation.",
     "security": "the issue concerns a security impact (a vulnerability, a hardening, secrets, permissions, untrusted "
@@ -322,6 +324,7 @@ def gql(query, retry=True, **vars):
 FIELDS = """est:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumberValue{number}}
     next:fieldValueByName(name:"Next step"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     product:fieldValueByName(name:"Product"){... on ProjectV2ItemFieldSingleSelectValue{name}}"""
 
 LIST_Q = """query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){
@@ -354,7 +357,7 @@ def project_fields(nodes, project):
     estimate = (item.get("est") or {}).get("number")
     return dict(item=item.get("id"), estimate=None if estimate is None else round(estimate),
                 next_step=(item.get("next") or {}).get("name"), status=(item.get("status") or {}).get("name"),
-                product=(item.get("product") or {}).get("name"))
+                priority=(item.get("priority") or {}).get("name"), product=(item.get("product") or {}).get("name"))
 
 
 def wanted_mode(s, state):
@@ -1221,12 +1224,13 @@ def validate(mode, r):
 # umbrellas
 
 def umbrella_plan(index):
-    """{key: (estimate, counted, missing, status)} for every open umbrella in the index."""
+    """{key: (estimate, counted, missing, status, priority)} for every open umbrella in the index; priority is
+    the most urgent one among its open sub-issues, nested umbrellas by theirs, or None when none has one."""
     memo = {}
 
     def visit(key, path):
         if key not in memo:
-            total, counted, missing, ranks = 0, 0, 0, []
+            total, counted, missing, ranks, urgent = 0, 0, 0, [], []
             s = index[key]
             for child in s["subs"]:
                 c = index.get(child)
@@ -1236,33 +1240,36 @@ def umbrella_plan(index):
                 if not c["open"] and c["reason"] != "COMPLETED":
                     continue                      # closed as not planned or duplicate
                 if c["subs_total"]:
-                    est, _, miss, status = visit(child, path | {child})
+                    est, _, miss, status, priority = visit(child, path | {child})
                     total, missing = total + est, missing + miss
                 else:
-                    status = c["status"] or BACKLOG
+                    status, priority = c["status"] or BACKLOG, c["priority"]
                     if c["estimate"] is None:
                         missing += 1
                     else:
                         total += c["estimate"]
                 if not c["open"]:
                     status = DONE
+                elif priority in PRIORITIES:
+                    urgent.append(PRIORITIES.index(priority))
                 counted += 1
                 ranks.append(UMBRELLA_RANK.get(status, UMBRELLA_RANK[BACKLOG]))
             status = RANK_STATUS[min(ranks)] if ranks else None
             if status == DONE and s["status"] != DONE:
                 status = IN_PROGRESS              # all sub-issues done: open until the final check of the whole
-            memo[key] = (total, counted, missing, status)
+            memo[key] = (total, counted, missing, status, PRIORITIES[min(urgent)] if urgent else None)
         return memo[key]
 
     return {k: visit(k, {k}) for k, s in index.items() if s["open"] and s["subs_total"]}
 
 
 def run_umbrellas(index, dry, report, notices, state):
-    for key, (est, counted, missing, status) in umbrella_plan(index).items():
+    for key, (est, counted, missing, status, priority) in umbrella_plan(index).items():
         s = index[key]
         new_est = est if (est or not missing) else None
         if not (s["item"] is None or (new_est is not None and new_est != s["estimate"])
-                or (status and status != s["status"]) or s["next_step"]):
+                or (status and status != s["status"]) or (priority and priority != s["priority"])
+                or s["next_step"]):
             continue
         try:
             issue = load_issue(s["repo"], s["number"], lean=True)
@@ -1274,6 +1281,9 @@ def run_umbrellas(index, dry, report, notices, state):
             est_changed = new_est is not None and new_est != issue["estimate"]
             if est_changed:
                 changes.append(f"Estimate {issue['estimate']}->{new_est} ({basis})")
+            priority_changed = priority and priority != issue["priority"]
+            if priority_changed:
+                changes.append(f"Priority {issue['priority'] or 'none'}->{priority} (most urgent open sub-issue)")
             if issue["next_step"]:
                 changes.append("Next step cleared (umbrella)")
             if not changes:
@@ -1282,9 +1292,12 @@ def run_umbrellas(index, dry, report, notices, state):
                 if est_changed:
                     add_estimate_row(issue, estimate_row(today_cz(), "Umbrella sum", new_est, issue["estimate"], basis))
                 write_ledger(dict(ts=now_iso(), stage="umbrella", repo=issue["repo"], issue=issue["number"],
-                                  title=issue["title"], status=issue["status"], minutes=new_est, basis=basis), changes)
+                                  title=issue["title"], status=issue["status"], minutes=new_est, basis=basis,
+                                  priority=priority), changes)
                 if est_changed:
                     set_field(issue, "Estimate", number=new_est)
+                if priority_changed:
+                    set_field(issue, "Priority", option=priority)
                 if issue["next_step"]:
                     clear_field(issue, "Next step")
             report.append(f"{key} [umbrella] {plain(issue['title'])}: {'; '.join(changes)}")

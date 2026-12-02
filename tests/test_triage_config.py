@@ -17,6 +17,7 @@ REPO_CONFIG = os.path.join(harness.ROOT, "hermes", "triage-config.json")
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
 NEXT = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
+PRIORITY = ("P1", "P2", "P3", "P4")
 
 
 def board(tag, product=("P",), drop_field=None, drop_option=None):
@@ -25,7 +26,7 @@ def board(tag, product=("P",), drop_field=None, drop_option=None):
         opts = [{"id": f"{tag}-{name}-{o}", "name": o} for o in options if (name, o) != drop_option]
         return {"id": f"{tag}-F-{name}", "name": name, "options": opts}
     fields = [select("Status", STATUS), {"id": f"{tag}-F-Estimate", "name": "Estimate"},
-              select("Next step", NEXT), select("Product", product), {"id": f"{tag}-F-Title", "name": "Title"}]
+              select("Next step", NEXT), select("Priority", PRIORITY), select("Product", product), {"id": f"{tag}-F-Title", "name": "Title"}]
     return {"id": f"{tag}-PROJECT", "fields": {"nodes": [f for f in fields if f["name"] != drop_field]}}
 
 
@@ -459,8 +460,9 @@ class WantedMode(unittest.TestCase):
                 self.assertEqual(t.wanted_mode(s, state), want)
 
 
-def node(subs=(), estimate=None, status=None, open_=True, reason=None):
-    return dict(subs=list(subs), subs_total=len(subs), estimate=estimate, status=status, open=open_, reason=reason)
+def node(subs=(), estimate=None, status=None, open_=True, reason=None, priority=None):
+    return dict(subs=list(subs), subs_total=len(subs), estimate=estimate, status=status, open=open_, reason=reason,
+                priority=priority)
 
 
 class UmbrellaPlan(unittest.TestCase):
@@ -469,15 +471,15 @@ class UmbrellaPlan(unittest.TestCase):
                  "a": node(estimate=30, status="Ready"),
                  "b": node(estimate=60, status="In progress"),
                  "c": node(estimate=90, open_=False, reason="NOT_PLANNED")}
-        self.assertEqual(t.umbrella_plan(index)["u"], (90, 2, 0, "Ready"))
+        self.assertEqual(t.umbrella_plan(index)["u"], (90, 2, 0, "Ready", None))
 
     def test_recursive_and_missing_estimates(self):
         index = {"u": node(["v", "x"]), "v": node(["a", "b"]), "a": node(estimate=10, status="Ready"),
                  "b": node(status="Needs decision"), "x": node(estimate=5, status="Done", open_=False,
                                                                   reason="COMPLETED")}
         plan = t.umbrella_plan(index)
-        self.assertEqual(plan["v"], (10, 2, 1, "Needs decision"))
-        self.assertEqual(plan["u"], (15, 2, 1, "Needs decision"))
+        self.assertEqual(plan["v"], (10, 2, 1, "Needs decision", None))
+        self.assertEqual(plan["u"], (15, 2, 1, "Needs decision", None))
 
     def test_all_done_stays_in_progress_until_the_final_check(self):
         index = {"u": node(["a"], status="In progress"), "a": node(estimate=10, open_=False, reason="COMPLETED")}
@@ -485,7 +487,7 @@ class UmbrellaPlan(unittest.TestCase):
 
     def test_cycle_and_unknown_children_count_as_missing(self):
         index = {"u": node(["v", "zzz"]), "v": node(["u"])}
-        est, counted, missing, _ = t.umbrella_plan(index)["u"]
+        est, counted, missing, *_ = t.umbrella_plan(index)["u"]
         self.assertEqual((est, missing), (0, 2))
 
 

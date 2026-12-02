@@ -98,6 +98,7 @@ class UnknownCall(BaseException):
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
 NEXT_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
+PRIORITIES = ("P1", "P2", "P3", "P4")
 REPO_LABELS = ("bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid",
                "question", "wontfix", "security", "needs-prototype", "needs-bakeoff")
 COMMENTS_JQ = ".[] | {id, body, author_association} | @json"
@@ -159,9 +160,10 @@ class FakeGitHub:
 
     def add_project(self, owner, number, repos):
         products = sorted({c["product"] for c in repos.values() if c.get("product")} | {"Other"})
-        options = {"Status": STATUS, "Next step": NEXT_STEPS, "Product": products}
+        options = {"Status": STATUS, "Next step": NEXT_STEPS, "Priority": PRIORITIES, "Product": products}
+        names = ("Status", "Estimate", "Next step", "Priority", "Product", "Title")
         p = dict(owner=owner, number=number, repos=repos, id=f"PVT-{owner}-{number}",
-                 fields={n: f"F-{number}-{n}" for n in ("Status", "Estimate", "Next step", "Product", "Title")},
+                 fields={n: f"F-{number}-{n}" for n in names},
                  options={f: {o: f"O-{number}-{f}-{o}" for o in opts} for f, opts in options.items()})
         self.projects.append(p)
         for repo in repos:
@@ -344,7 +346,7 @@ class FakeGitHub:
         nodes = [{"id": item["id"], "project": {"id": pid},
                   "est": {"number": item["fields"]["Estimate"]} if "Estimate" in item["fields"] else None,
                   "next": single(item["fields"], "Next step"), "status": single(item["fields"], "Status"),
-                  "product": single(item["fields"], "Product")} for pid, item in issue["items"].items()]
+                  "priority": single(item["fields"], "Priority"), "product": single(item["fields"], "Product")} for pid, item in issue["items"].items()]
         return {"nodes": nodes}
 
     def _repo_issues(self, owner, repo):
