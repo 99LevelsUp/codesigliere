@@ -1079,8 +1079,9 @@ SECTION_START = r"(?:(?<=\n\n)|\A)"
 RELATED_SECTION_RE = re.compile(SECTION_START + r"(### Related issues\n\n)(.*?)(\n\n### |\n\n<sub>|\Z)", re.S)
 LINE_BREAK_RE = re.compile(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*")      # CommonMark ends a line at a lone CR too
 # every leading marker, however many: headings, tables, setext lines, lists (also ordered ones: 1-9 digits, then . or )
-# and a blank), quotes, fences of tildes (backticks are gone by then) and thematic breaks of any kind (S3, N4)
-LEADING_MARKS_RE = re.compile(r"^(?:(?:[#|=*+>~_-]|\d{1,9}[.)](?=\s|$))\s*)+")
+# and a blank), quotes, fences of three or more tildes (backticks are gone by then) and thematic breaks of any kind,
+# underscores too (S3, N4); a single ~ or _ starts a path or a name, not a block
+LEADING_MARKS_RE = re.compile(r"^(?:(?:[#|=*+>-]|~{3,}|(?:_[ \t]*){3,}|\d{1,9}[.)](?=\s|$))\s*)+")
 
 
 def neutralise(text, limit=2500):

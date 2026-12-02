@@ -206,7 +206,9 @@ class Neutralise(unittest.TestCase):
                      "1.\tx", "* 3. x"):
             with self.subTest(text=text):
                 self.assertEqual(t.neutralise(text), "x")
-        for text in ("3.5 s is enough", "2026 was the year", "1.x is a version", "1234567890. x", "x ~~~ y"):
+        for text in ("3.5 s is enough", "2026 was the year", "1.x is a version", "1234567890. x", "x ~~~ y",
+                     "~/.hermes/scripts/x.py is the live copy", "__init__.py is missing", "_search_down stays set",
+                     "~~ x", "__ x"):
             with self.subTest(text=text):
                 self.assertEqual(t.neutralise(text), text)
 
