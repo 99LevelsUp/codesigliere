@@ -101,7 +101,8 @@ class Relations(RoundTest):
     def triaged_issue(self):
         record = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
-                          fields={"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm"},
+                          fields={"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm",
+                                  "Priority": "P3 later"},
                           comments=[harness.comment(record)])
 
     @unittest.expectedFailure

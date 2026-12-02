@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import harness
@@ -648,6 +649,197 @@ class BaselineRound(RoundTest):
         self.gh.commit_strategy("a")
         self.assertEqual([round_() for _ in range(3)], [20, 40, 50])
         self.assertEqual(self.model.calls, [])
+
+
+# priority mode: open triaged leaves whose Priority is empty or has a ripe trigger, at most 8 a round
+
+OLD_RECORD = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")      # a record without a Priority row
+
+
+def judged(priority="P2", basis="nature", trigger="", reason="It blocks the parser work."):
+    """The model's result in priority mode."""
+    return dict(priority=priority, priority_basis=basis, priority_trigger=trigger, priority_reason=reason)
+
+
+def table(body):
+    return body.split("### Decisions of this triage\n\n")[1].split("\n\n")[0].splitlines()
+
+
+class PriorityModeRound(RoundTest):
+    def leaf(self, n, record=OLD_RECORD, author=None, association="OWNER", **fields):
+        """A triaged open leaf with a triage record; fields override TRIAGED, None drops one."""
+        fields = {k: v for k, v in {**TRIAGED, "Product": "P", **fields}.items() if v is not None}
+        self.gh.add_issue("a", n, title=f"Parser part {n}", body="Parser work.", type="Task", author=author,
+                          association=association, fields=fields,
+                          comments=[harness.comment(record)] if record else [])
+
+    def checked(self, *keys):
+        """Their related issues were checked already: no relations work."""
+        with open(t.STATE, "w") as f:
+            json.dump({"relations_checked": {k: "2026-11-01T00:00:00+00:00" for k in keys}}, f)
+
+    def round(self, *args):
+        return harness.run_round(self.gh, self.model, *args)
+
+    def due(self, r):
+        return {k: set(e["due"]) for k, e in r.state["priority"]["issues"].items() if e["due"]}
+
+    def test_a_cleared_priority_is_filled_record_row_then_ledger_then_field(self):
+        self.leaf(1, Priority=None)
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P2")
+        r = self.round()
+        self.assertEqual(r.writes, [("state",), ("comment~", "a#1", "triage"), ("ledger", "a#1", "priority"),
+                                    ("field", "a#1", "Priority", "P2 next"), ("state",), ("state",)])
+        rows = table(self.gh.comment("a#1", t.TRIAGE_MARK))
+        self.assertTrue(rows[3].startswith("| Estimate |") and rows[5].startswith("| Type |"), rows)
+        self.assertEqual(rows[4], "| Priority | **P2 next** | the nature of the issue: It blocks the parser work. |")
+        self.assertEqual(r.ledger[0]["changes"], ["triage comment updated",
+                                                  "Priority none->P2 next (the nature of the issue)"])
+        self.assertIn("a#1 [priority] Parser part 1: triage comment updated; Priority none->P2 next", r.report)
+        self.assertEqual([c["mode"] for c in self.model.calls], ["priority"])
+        self.assertNotIn("search", [kind for kind, _ in self.gh.calls])
+        self.assertEqual(list(r.state["relations_checked"]), ["a#1"])
+        r = self.round()                                  # triage's own writes trigger nothing
+        self.assertEqual((len(self.model.calls), r.writes), (1, [("state",), ("state",)]))
+
+    def test_a_dry_run_writes_nothing(self):
+        self.leaf(1, Priority=None)
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P2")
+        r = self.round("--dry-run")
+        self.assertEqual(r.writes, [])
+        self.assertIn("Priority none->P2 next", r.report)
+        with open(os.path.join(t.HOME, "dry", "a-1.md")) as f:
+            self.assertIn("| Priority | **P2 next** |", f.read())
+        self.assertNotIn("Priority", self.gh.fields("a#1"))
+
+    def test_reject_and_a_value_without_a_trigger_get_no_priority_work(self):
+        self.leaf(1, Priority=None, Status="Reject proposed", **{"Next step": "Reject"})
+        self.leaf(3)
+        self.checked("a#1", "a#3")
+        r = self.round()
+        self.assertEqual((self.model.calls, r.writes), ([], [("state",), ("state",)]))
+        self.assertNotIn("Priority", self.gh.fields("a#1"))
+        self.assertEqual(self.gh.fields("a#3")["Priority"], "P3 later")
+
+    def test_a_strategy_commit_reevaluates_and_only_a_named_trigger_changes(self):
+        self.leaf(1)
+        self.leaf(3)
+        self.checked("a#1", "a#3")
+        self.round()
+        self.gh.commit_strategy("a")
+        self.model.results["a#1"] = judged("P1", "strategy", "strategy-file", "Milestone M1 leads the strategy now.")
+        self.model.results["a#3"] = judged("P1", "strategy", "", "Milestone M1 leads the strategy now.")
+        r = self.round()
+        call = self.model.calls[0]
+        self.assertEqual((call["mode"], call["keys"]), ("priority", ["a#1", "a#3"]))
+        self.assertIn("\nPriority: P3; re-evaluation triggers that fired:\n- strategy-file: a commit changed "
+                      "STRATEGY.md in a\n", call["context"]["a-1.md"].split(FENCE)[0])
+        self.assertEqual((self.gh.fields("a#1")["Priority"], self.gh.fields("a#3")["Priority"]), ("P1 now", "P3 later"))
+        self.assertIn("| Priority change | P3 later->P1 now | strategy-file: a commit changed STRATEGY.md in a |",
+                      self.gh.comment("a#1", t.TRIAGE_MARK))
+        self.assertIn("Priority P3 later->P1 now (trigger strategy-file)", r.report)
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#3",)], [])           # a kept value writes nothing
+        self.assertEqual(self.due(r), {})
+        self.round()
+        self.assertEqual(len(self.model.calls), 1)        # nothing is due any more
+
+    def test_twenty_due_take_eight_and_relations_work_keeps_its_slots(self):
+        keys = [f"a#{n}" for n in range(10, 30)]
+        for n in range(10, 30):
+            self.leaf(n)
+            self.model.results[f"a#{n}"] = judged("P3", "strategy", "", "Still later in the strategy.")
+        self.checked(*keys)
+        self.round()
+        self.gh.commit_strategy("a")
+        self.leaf(5, Status="Reject proposed", **{"Next step": "Reject"})      # relations work, no priority work
+        self.gh.search["a"] = [2]
+        self.model.results["a#5"] = harness.relations_result(harness.pick("a", 2, "the same parser"))
+        r = self.round()
+        self.assertEqual([(c["mode"], len(c["keys"])) for c in self.model.calls], [("priority", 8), ("relations", 1)])
+        self.assertEqual(self.gh.issue("a#5")["related"], {"a#2"})
+        self.assertEqual(len(self.due(r)), 13)            # 12 leaves wait for later rounds; a#5 is Reject
+
+    def test_an_outside_thread_is_reevaluated_for_its_text_at_most_daily(self):
+        self.leaf(1, author="stranger", association="NONE", Status="Needs decision")
+        self.checked("a#1")
+        self.round()
+        self.model.results["a#1"] = judged("P3")
+        for title in ("Parser part 1, now urgent", "Parser part 1, very urgent"):
+            self.gh.edit_issue("a#1", title=title)
+            r = self.round()
+        self.assertEqual([c["mode"] for c in self.model.calls], ["priority"])
+        self.assertEqual(self.due(r), {"a#1": {"title-body"}})
+        with open(t.STATE) as f:
+            state = json.load(f)
+        a_day_ago = datetime.now(timezone.utc) - timedelta(hours=t.OUTSIDE_TEXT_HOURS, minutes=1)
+        state["priority"]["issues"]["a#1"]["evaluated"] = a_day_ago.isoformat(timespec="seconds")
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        r = self.round()
+        self.assertEqual((len(self.model.calls), self.due(r)), (2, {}))
+
+    def test_a_failed_field_write_leaves_the_trigger_due(self):
+        self.leaf(1)
+        self.checked("a#1")
+        self.round()
+        self.gh.add_comment("a#1", "This is urgent now.")
+        self.model.results["a#1"] = judged("P1", "owner", "owner-comment", "The owner wrote that it is urgent now.")
+        self.gh.fail("item-edit", GRAPHQL_ERROR, times=1)
+        r = self.round()
+        self.assertEqual((self.due(r), r.state["fails"]["a#1"]["count"]), ({"a#1": {"owner-comment"}}, 1))
+        r = self.round()
+        self.assertEqual((self.gh.fields("a#1")["Priority"], self.due(r)), ("P1 now", {}))
+        self.assertEqual(table(self.gh.comment("a#1", t.TRIAGE_MARK)).count(
+            "| Priority change | P3 later->P1 now | owner-comment: the owner added or changed a comment |"), 1)
+
+    def test_without_a_record_table_the_rows_go_to_the_ledger(self):
+        older = t.TRIAGE_MARK + "\n## Triage (01.11.2026, automatic, haiku high)\n\nA record without the table."
+        for record in (None, older):
+            with self.subTest(record=record):
+                self.setUp()
+                self.leaf(1, record=record, Priority=None)
+                self.checked("a#1")
+                self.model.results["a#1"] = judged("P2")
+                r = self.round()
+                self.assertEqual(r.writes, [("state",), ("ledger", "a#1", "priority"),
+                                            ("field", "a#1", "Priority", "P2 next"), ("state",), ("state",)])
+                self.assertEqual(r.ledger[0]["rows"],
+                                 ["| Priority | **P2 next** | the nature of the issue: It blocks the parser work. |"])
+                self.assertIn("a#1 [priority] Parser part 1: Priority none->P2 next (the nature of the issue)",
+                              r.report)
+
+    def test_an_issue_closed_while_the_model_runs_gets_no_priority(self):
+        self.leaf(1, Priority=None)
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P2")
+
+        def model(*args):
+            self.gh.issue("a#1").update(state="CLOSED", reason="COMPLETED")      # the owner closes it meanwhile
+            return self.model(*args)
+        r = harness.run_round(self.gh, model)
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
+        self.assertNotIn("Priority", self.gh.fields("a#1"))
+
+    def test_trusted_threads_come_first_within_the_cap(self):
+        self.leaf(10, author="stranger", association="NONE", Priority=None)
+        for n in range(11, 19):
+            self.leaf(n, Priority=None)
+        self.checked(*[f"a#{n}" for n in range(10, 19)])
+        for n in range(10, 19):
+            self.model.results[f"a#{n}"] = judged("P3")
+        self.round()
+        self.assertEqual([c["keys"] for c in self.model.calls], [[f"a#{n}" for n in range(11, 19)]])
+
+    def test_an_invalid_priority_counts_the_issue_as_failed(self):
+        self.leaf(1, Priority=None)
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P0")
+        r = self.round()
+        self.assertEqual(set(r.writes), {("state",)})
+        self.assertIn("invalid priority", r.state["fails"]["a#1"]["error"])
 
 
 if __name__ == "__main__":

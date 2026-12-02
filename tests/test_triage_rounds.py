@@ -184,7 +184,7 @@ class RelationsRound(RoundTest):
         record = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.",
                           type="Task", fields={"Status": "Backlog", "Product": "P", "Estimate": 60,
-                                               "Next step": "Brainstorm"},
+                                               "Next step": "Brainstorm", "Priority": "P3 later"},
                           comments=[harness.comment(record)])
         self.gh.search["a"] = [2]
         self.model.results["a#1"] = harness.relations_result(harness.pick("a", 2, "the same parser"))

@@ -601,7 +601,8 @@ class RelatedRounds(RoundTest):
 
     def setUp(self):
         super().setUp()
-        done = {"Status": "Done", "Product": "P", "Next step": "Done", "Estimate": 30}    # open, but no work
+        done = {"Status": "Done", "Product": "P", "Next step": "Done", "Estimate": 30,    # open, but no work
+                "Priority": "P3 later"}
         self.gh.add_issue("a", 3, title="Lexer tokens", body="Tokens.", type="Task", fields=done)
         self.gh.add_issue("a", 4, title="Parser errors", body="Errors.", type="Task", fields=done)
         self.gh.add_issue("a", 5, title="Parser docs", body="Docs.", type="Task", fields=done)
@@ -611,7 +612,8 @@ class RelatedRounds(RoundTest):
         if related_items:
             record = record.replace("### Related issues\n\n- none", "### Related issues\n\n" + section(*related_items))
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
-                          fields={"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm"},
+                          fields={"Status": "Backlog", "Product": "P", "Estimate": 60, "Next step": "Brainstorm",
+                                  "Priority": "P3 later"},
                           comments=[harness.comment(record)], related=related)
 
     def section_now(self):

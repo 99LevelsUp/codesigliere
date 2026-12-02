@@ -15,6 +15,10 @@ Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
              related issues, the triage comment and an estimate-history row.
   closed     closed issue whose Next step is not Done: a separate closing record (summary, outcome,
              type, related issues), Next step = Done.
+  priority   open triaged leaf, not Reject, whose Priority is empty or has a re-evaluation trigger due (a
+             project's STRATEGY.md or open milestones; the issue's text, milestone, newest step record or the
+             owner's newest words; a title or body change of an outside thread at most daily), at most 8 a
+             run: a changed value goes into the record's Decisions table, the ledger, then the field.
   relations  open issue with Estimate and Next step whose related issues were not checked completely:
              only links related issues and updates the related section of its triage comment.
 Related issues are GitHub "relates to" links. Candidates come from GitHub hybrid issue search, the
@@ -35,7 +39,7 @@ prints only what changed, issues it gave up on, and outages lasting about an hou
 import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, time
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 BACKLOG, NEEDS_DECISION, REJECT_PROPOSED = "Backlog", "Needs decision", "Reject proposed"
@@ -89,6 +93,8 @@ DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outsi
 SEARCH_INTERVAL_S = 6.5        # GitHub semantic/hybrid search: 10 requests per minute
 SEARCH_RESULTS = 8
 MAX_MENTIONS = 30
+PRIORITY_PER_RUN = 8           # issues a round evaluates in priority mode, so relations work keeps its --max slots
+OUTSIDE_TEXT_HOURS = 24        # a thread with outside authors is re-evaluated for its title or body at most this often
 BASELINES_PER_RUN = 20         # first fingerprints of issues a round loads: a deploy or a lost state spreads over rounds
 STAMP_COMMENTS = 30            # comments whose updatedAt counts in an issue's stamp: an edit may not move the issue's
 
@@ -734,6 +740,15 @@ def prompt_full(batch):
             "Return exactly one entry per listed issue with all fields of the schema (empty lists where nothing applies).")
 
 
+def prompt_priority(batch):
+    project = batch_project(batch)
+    return (f"You are setting or re-evaluating the Priority of {len(batch)} open GitHub issues of the owner "
+            f"{project.owner}; they were triaged before, so do nothing else. {prompt_head(batch)}"
+            f"{priority_rules(project)}\npriority_reason goes into the issue's triage record: be factual, and never "
+            "copy secrets, credentials or personal data into it.\n\n"
+            "Return exactly one entry per listed issue with all fields of the schema.")
+
+
 def prompt_relations(batch):
     return (f"You are linking related issues for {len(batch)} open GitHub issues of the owner "
             f"{batch_project(batch).owner}; they were "
@@ -758,17 +773,18 @@ _RELATED = {"type": "array", "items": {"type": "object", "properties": {
     "repo": _S, "issue": {"type": "integer"}, "reason": _S}, "required": ["repo", "issue", "reason"]}}
 _TYPE = {"type": "string", "enum": list(ISSUE_TYPES)}
 _KEY = {"repo": _S, "issue": {"type": "integer"}}
+_PRIORITY = {"priority": {"type": "string", "enum": list(PRIORITIES)},
+             "priority_basis": {"type": "string", "enum": list(PRIORITY_BASES)}, "priority_trigger": _S,
+             "priority_reason": _S}
 FIELDS_FULL = {**_KEY, "summary": _S, "current_state": _S, "prior_decisions": _A,
                "minutes": {"type": "integer", "minimum": MIN_MINUTES, "maximum": MAX_MINUTES}, "estimate_basis": _S,
                "type": _TYPE, "type_reason": _S, "labels_add": _A, "labels_remove": _A, "labels_reason": _S,
-               "next_step": {"type": "string", "enum": list(OPEN_STEPS)}, "next_step_reason": _S,
-               "priority": {"type": "string", "enum": list(PRIORITIES)},
-               "priority_basis": {"type": "string", "enum": list(PRIORITY_BASES)}, "priority_trigger": _S,
-               "priority_reason": _S,
+               "next_step": {"type": "string", "enum": list(OPEN_STEPS)}, "next_step_reason": _S, **_PRIORITY,
                "alternatives": {"type": "array", "items": {"type": "object", "properties": {
                    "option": _S, "why_not": _S}, "required": ["option", "why_not"]}},
                "problem_count": {"type": "integer"}, "problems": _A,
                "related": _RELATED, "evidence": _A, "open_questions": _A}
+FIELDS_PRIORITY = {**_KEY, **_PRIORITY}
 FIELDS_RELATIONS = {**_KEY, "related": _RELATED}
 FIELDS_CLOSED = {**_KEY, "summary": _S, "outcome": _S, "type": _TYPE, "type_reason": _S, "related": _RELATED}
 
@@ -1303,6 +1319,50 @@ def apply_relations(issue, r, cands, run, rec):
     return changes
 
 
+DECISIONS_RE = re.compile(r"### Decisions of this triage\n\n((?:\|[^\n]*\n)+)")
+
+
+def record_with_priority(body, rows):
+    """The triage record with rows[0] in place of its Priority row (or after the Estimate row) and the change rows
+    after the earlier ones, or None when it has no Decisions table."""
+    m = DECISIONS_RE.search(body)
+    if not m:
+        return None
+    table = m.group(1).splitlines()
+    had = any(line.startswith("| Priority |") for line in table)
+    table = [rows[0] if line.startswith("| Priority |") else line for line in table]
+    at = 1 + max((i for i, line in enumerate(table) if line.startswith(("| Estimate |", "| Priority"))),
+                 default=len(table) - 1)
+    table[at:at] = [row for row in rows[1 if had else 0:] if row not in table]
+    return finish_body([body[:m.start(1)] + "\n".join(table) + "\n" + body[m.end(1):]])
+
+
+def apply_priority(issue, r, cands, run, rec):
+    """A changed Priority: the rows go into the record's Decisions table, then the ledger, then the field (last). An
+    issue without a triage record or without its Decisions table gets the rows in its ledger line instead. A kept
+    value writes nothing."""
+    level, rows, change = decide_priority(issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"],
+                                          issue["status"], issue["next_step"], proj(issue).priorities)
+    if level is None:
+        return []
+    found = find_comment(issue, TRIAGE_MARK)
+    body = found and record_with_priority(found[1], rows)
+    if run.dry:
+        save_dry(issue, body or "\n".join(rows))
+        return [change]
+    changes = []
+    if body:
+        gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+        changes.append("triage comment updated")
+    else:
+        log(f"{issue['key']}: no triage record with a Decisions table; the Priority rows go to the ledger")
+    changes.append(change)
+    rec.update(priority=level, rows=rows)
+    write_ledger(rec, changes)
+    set_field(issue, "Priority", option=level)
+    return changes
+
+
 def apply_closed(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
     render_closed(issue, r, ["draft"], related_section(issue, "", picks, run))      # fails before any write
@@ -1319,6 +1379,7 @@ Mode = namedtuple("Mode", "batch fields prompt apply stage has_type")
 MODES = {   # also the order of work within a run
     "full": Mode(5, FIELDS_FULL, prompt_full, apply_full, "triage", True),
     "closed": Mode(8, FIELDS_CLOSED, prompt_closed, apply_closed, "closed", True),
+    "priority": Mode(8, FIELDS_PRIORITY, prompt_priority, apply_priority, "priority", False),
     "relations": Mode(8, FIELDS_RELATIONS, prompt_relations, apply_relations, "relations", False),
 }
 
@@ -1326,11 +1387,12 @@ MODES = {   # also the order of work within a run
 def validate(mode, r):
     if MODES[mode].has_type and r.get("type") not in ISSUE_TYPES:
         raise RuntimeError(f"invalid type from the model: {r.get('type')}")
+    if mode == "full" and r.get("next_step") not in OPEN_STEPS:
+        raise RuntimeError(f"invalid next step from the model: {r.get('next_step')}")
+    if mode in ("full", "priority") and (r.get("priority") not in PRIORITIES
+                                         or r.get("priority_basis") not in PRIORITY_BASES):
+        raise RuntimeError(f"invalid priority from the model: {r.get('priority')} ({r.get('priority_basis')})")
     if mode == "full":
-        if r.get("next_step") not in OPEN_STEPS:
-            raise RuntimeError(f"invalid next step from the model: {r.get('next_step')}")
-        if r.get("priority") not in PRIORITIES or r.get("priority_basis") not in PRIORITY_BASES:
-            raise RuntimeError(f"invalid priority from the model: {r.get('priority')} ({r.get('priority_basis')})")
         r["minutes"] = max(MIN_MINUTES, min(MAX_MINUTES, int(r["minutes"])))
 
 
@@ -1454,7 +1516,8 @@ def fingerprint(issue):
 
 def watch(state, key):
     """The issue's entry in the Priority state: seen (its stamp) and print (its fingerprint) once it has a baseline,
-    outside (its thread had outside authors), due (the triggers that fired, by id)."""
+    outside (its thread had outside authors), due (the triggers that fired, by id), evaluated (when its thread with
+    outside authors was last evaluated)."""
     return state["priority"]["issues"].setdefault(key, {"due": {}})
 
 
@@ -1465,6 +1528,26 @@ def remember(state, issue, evaluated=False):
     entry.update(seen=issue["seen"], print=fingerprint(issue), outside=not issue["trusted"])
     if evaluated:
         entry["due"] = {}
+        if not issue["trusted"]:
+            entry["evaluated"] = now_iso()
+
+
+def ripe(triggers, entry):
+    """Whether the triggers due for an issue call for its evaluation now: a title or body change alone waits, in a
+    thread with outside authors, until OUTSIDE_TEXT_HOURS after its last evaluation; any other trigger is ripe."""
+    if not triggers:
+        return False
+    if set(triggers) != {"title-body"} or not entry.get("outside") or "evaluated" not in entry:
+        return True
+    return datetime.now(timezone.utc) - datetime.fromisoformat(entry["evaluated"]) >= timedelta(hours=OUTSIDE_TEXT_HOURS)
+
+
+def wants_priority(s, run):
+    """Priority mode for an issue summary (from list_index or load_issue): an open triaged leaf, not proposed for
+    rejection, whose Priority is empty or has a ripe re-evaluation trigger."""
+    return (s["open"] and wanted_mode(s, run.state) in (None, "relations") and s["next_step"] != "Reject"
+            and (s["priority"] is None
+                 or ripe(run.triggers.get(s["key"], {}), run.state["priority"]["issues"].get(s["key"], {}))))
 
 
 def fire(state, keys, trigger, what):
@@ -1556,6 +1639,13 @@ def _texts(x):
     return isinstance(x, dict) and all(isinstance(v, str) for v in x.values())
 
 
+def _utc_time(x):
+    try:
+        return isinstance(x, str) and datetime.fromisoformat(x).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def priority_state(p):
     """The Priority part of state.json with every unreadable piece dropped: STRATEGY.md commits ("" = none yet) and
     open milestone titles by repository, and the issues' entries (watch)."""
@@ -1564,7 +1654,8 @@ def priority_state(p):
         return (isinstance(e, dict) and _texts(e.get("due")) and ("print" not in e or (
             isinstance(printed, dict) and set(printed) == set(ISSUE_TRIGGERS)
             and all(v is None or isinstance(v, str) for v in printed.values())
-            and isinstance(e.get("seen"), str) and isinstance(e.get("outside"), bool))))
+            and isinstance(e.get("seen"), str) and isinstance(e.get("outside"), bool)))
+            and ("evaluated" not in e or _utc_time(e["evaluated"])))
     p = p if isinstance(p, dict) else {}
     return {"strategy": {k: v for k, v in _items(p.get("strategy")) if isinstance(v, str)},
             "milestones": {k: v for k, v in _items(p.get("milestones"))
@@ -1784,11 +1875,14 @@ def main():
                     notices.append(f"--only {plain(x)}: not repo#N of a watched repository")
         else:
             todo = {mode: [] for mode in MODES}
-            for key, s in index.items():
-                mode = wanted_mode(s, state)
-                if mode in todo and not quarantined(state, key):
-                    todo[mode].append(s)
-            todo["full"].sort(key=lambda s: not s["author_trusted"])
+            for key, s in index.items():       # priority work has its own predicate: relations work may come too
+                modes = [m for m in (wanted_mode(s, state), "priority" if wants_priority(s, run) else None) if m in todo]
+                if modes and not quarantined(state, key):
+                    for mode in modes:
+                        todo[mode].append(s)
+            for mode in ("full", "priority"):
+                todo[mode].sort(key=lambda s: not s["author_trusted"])
+            del todo["priority"][PRIORITY_PER_RUN:]
             keys = [(mode, s["repo"], s["number"]) for mode in MODES for s in todo[mode]]
         keys = keys[: args.max]
         if keys and not over_limit():
@@ -1813,7 +1907,7 @@ def main():
                     continue
                 if over_limit(not issue["trusted"]):
                     continue
-                cands, complete = find_candidates(issue)
+                cands, complete = ({}, False) if mode == "priority" else find_candidates(issue)
             except Outage:
                 raise
             except RuntimeError as e:
@@ -1861,7 +1955,7 @@ def main():
                 if args.only:
                     if fresh["open"] == (mode == "closed"):
                         continue
-                elif wanted_mode(fresh, state) != mode:
+                elif not (wants_priority(fresh, run) if mode == "priority" else wanted_mode(fresh, state) == mode):
                     continue                      # changed while the model was running; the next round decides
                 if MODES[mode].has_type and fresh["type"] and fresh["type"] != issue["type"]:
                     r["type"] = fresh["type"]     # the owner changed the type meanwhile
@@ -1880,7 +1974,7 @@ def main():
             state["fails"].pop(key, None)
             if w["complete"] and not args.dry_run:
                 state["relations_checked"][key] = now_iso()
-            if mode == "full" and not args.dry_run:
+            if mode in ("full", "priority") and not args.dry_run:
                 remember(state, issue, evaluated=True)      # the issue as the model saw it
             if changes:
                 report.append(f"{key} [{mode}] {plain(fresh['title'])}: {'; '.join(changes)}")
