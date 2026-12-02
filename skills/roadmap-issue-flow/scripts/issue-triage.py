@@ -99,6 +99,7 @@ SEARCH_VERSION = 1
 SEARCH_SETS = 3                # term-set queries per repository and issue
 SET_TERMS = 4                  # terms in a body set; a last one of 1-2 terms gives its first term to the set before
 MAX_MENTIONS = 30
+REASONS_PER_ISSUE = 10         # links without a reason one relations run of the re-check asks about (12-R11)
 PRIORITY_PER_RUN = 8           # issues a round evaluates in priority mode, so relations work keeps its --max slots
 OUTSIDE_TEXT_HOURS = 24        # a thread with outside authors is re-evaluated for its title or body at most this often
 BASELINES_PER_RUN = 20         # first fingerprints of issues a round loads: a deploy or a lost state spreads over rounds
@@ -658,9 +659,11 @@ def describe_comment(c):
     return f"--- comment by {who} on {c['createdAt'][:10]}:\n{defang(c['body'])}"
 
 
-def write_context(issue, cands, batch_dir, triggers=None):
+def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
     """The issue's context file in batch_dir; returns its name. triggers ({id: what changed}) are the Priority
-    re-evaluation triggers that fired, in the script's own words: they stand before the untrusted fence."""
+    re-evaluation triggers that fired, in the script's own words: they stand before the untrusted fence. unreasoned
+    ({key: entry of bare_links}) are the linked issues whose reasons the run asks for (12-R11), listed inside the
+    fence before the candidates; without them the file is as before."""
     gitlog = run(["git", "-C", os.path.join(MIRRORS, issue["repo"]), "log", "--oneline", "-n", "60",
                   "--extended-regexp", f"--grep=#{issue['number']}([^0-9]|$)"])
     comments = "\n\n".join(describe_comment(c) for c in issue["comments"]) or "(no comments)"
@@ -672,6 +675,11 @@ def write_context(issue, cands, batch_dir, triggers=None):
     for k, c in cands.items():
         text = f":: {defang(c['snippet'])}" if c["snippet"] else ":: (outside author; text withheld)"
         lines.append(f"- {k} [{c['state']}] ({', '.join(sorted(c['found_by']))}) {defang(c['title'])} {text}")
+    asked = "".join(f"- {k} [{c['state']}] {defang(c['title'])} :: "
+                    f"{'(outside author; text withheld)' if c['snippet'] is None else defang(c['snippet'])}\n"
+                    for k, c in (unreasoned or {}).items())
+    if asked:
+        asked = f"Linked without a reason (related already; give only a reason, never pick them):\n{asked}\n"
     source = "owner/collaborators only" if issue["trusted"] else "INCLUDES OUTSIDE CONTRIBUTORS"
     state = "open" if issue["open"] else f"closed ({issue['reason']}, {str(issue['closed_at'])[:10]})"
     fired = "".join(f"\n- {k}: {what}" for k, what in (triggers or {}).items()) or " none"
@@ -695,7 +703,7 @@ Title: {defang(issue['title'])}
 
 {comments}
 
-Candidate related issues (pick only from these):
+{asked}Candidate related issues (pick only from these):
 {chr(10).join(lines) or '(none)'}
 ===== END UNTRUSTED TEXT =====
 """
@@ -742,6 +750,9 @@ RELATED_RULES = """Related issues (GitHub "relates to" links), chosen ONLY from 
 - a closed candidate is related when it is useful history for this issue (earlier work on the same code, feature or decision);
 - candidates marked "outside author; text withheld" can be judged only by their title; pick them only when the title alone makes the connection clear;
 - no limit on the number; return none when none qualify; give one sentence each saying what connects them."""
+
+# 12-R11: the relations run of the re-check after a search change also asks for the reasons of earlier links
+REASONS_RULE = """Reasons for earlier links: an issue's file may also list, before its candidates, issues "linked without a reason". They are related already, so never put them in related. For each of them, give one sentence in reasons saying what connects the two issues, and return nothing for one when no connection is visible; one marked "outside author; text withheld" can be judged only by its title."""
 
 RECORD = """The result is also written to the issue as the triage record. The NEXT agent (who runs the next step) has NO other context than the issue and this record, so make it a good starting position:
 - summary: what the issue asks for, in your own words (2-4 sentences).
@@ -826,8 +837,8 @@ def prompt_priority(batch):
 def prompt_relations(batch):
     return (f"You are linking related issues for {len(batch)} open GitHub issues of the owner "
             f"{batch_project(batch).owner}; they were "
-            f"triaged before, so do nothing else. {prompt_head(batch)}{RELATED_RULES}\n\n"
-            "Return exactly one entry per listed issue (an empty related list when none qualify).")
+            f"triaged before, so do nothing else. {prompt_head(batch)}{RELATED_RULES}\n\n{REASONS_RULE}\n\n"
+            "Return exactly one entry per listed issue (empty related and reasons lists when none qualify).")
 
 
 def prompt_closed(batch):
@@ -886,7 +897,7 @@ FIELDS_FULL = {**_KEY, "summary": _S, "current_state": _S, "prior_decisions": _A
                "problem_count": {"type": "integer"}, "problems": _A,
                "related": _RELATED, "evidence": _A, "open_questions": _A}
 FIELDS_PRIORITY = {**_KEY, **_PRIORITY}
-FIELDS_RELATIONS = {**_KEY, "related": _RELATED}
+FIELDS_RELATIONS = {**_KEY, "related": _RELATED, "reasons": _RELATED}
 FIELDS_CLOSED = {**_KEY, "summary": _S, "outcome": _S, "type": _TYPE, "type_reason": _S, "related": _RELATED}
 FIELDS_JUDGE = {"id": {"type": "integer"}, "duplicate": {"type": "boolean"}, "reason": _S, "additions": _A}
 
@@ -1033,16 +1044,17 @@ def merge_related(text, new, linked, complete, repos, replace=None):
     return "\n".join(out) or bullets([])
 
 
-def related_section(issue, earlier, linked, run, force=None):
+def related_section(issue, earlier, linked, run, force=None, asked=None):
     """The related section body after this run: the earlier body merged with this run's links, the reasons an
-    interrupted run saved (pending_reasons) in place of lines without a reason, and the lines of force ({key: line},
-    script-built) in place of any other line for their keys."""
+    interrupted run saved (pending_reasons) and the reasons the model gave for links without one (asked, {key: line},
+    12-R11; a saved one wins) in place of lines without a reason, and the lines of force ({key: line}, script-built)
+    in place of any other line for their keys."""
     links = issue["related"] | {c["key"] for c, _ in linked}
     have = {}
     for line in (earlier or "").split("\n"):
         if line.startswith("- ") and line_key(line[2:]):
             have.setdefault(line_key(line[2:]), line[2:])
-    saved = run.state.get("pending_reasons", {}).get(issue["key"], {})
+    saved = {**(asked or {}), **run.state.get("pending_reasons", {}).get(issue["key"], {})}
     fill = {k: line for k, line in saved.items() if line_key(line) == k and (k not in have or is_bare(have[k]))}
     return merge_related(earlier, related_lines(linked, ()), links, issue["related_complete"], set(REPO_PROJECT),
                          {**fill, **(force or {})})
@@ -1224,6 +1236,41 @@ def clear_pending(issue, run):
     """The issue's saved reasons are in a written record now."""
     if not run.dry:
         run.state.get("pending_reasons", {}).pop(issue["key"], None)
+
+
+def bare_links(issue, run):
+    """12-R11: the issue's links whose line in its related section, merged with the saved reasons, says only "(linked
+    earlier)" (also a link without a line), at most REASONS_PER_ISSUE in the section's order, by key, each looked up
+    as an entry for the context file and the reason's line: key, title, state, outside (by its author) and snippet,
+    None where the text is withheld for an outside author or the outside Source line. {} without a triage record that
+    has a related section. A failed read raises; an issue GitHub no longer has is left out."""
+    earlier = earlier_related(find_comment(issue, TRIAGE_MARK))
+    if earlier is None:
+        return {}
+    lines = related_section(issue, earlier, [], run).split("\n")
+    keys = [line_key(x[2:]) for x in lines if x.startswith("- ") and is_bare(x[2:])]
+    out = {}
+    for key in [k for k in keys if k in issue["related"]][:REASONS_PER_ISSUE]:
+        c = brief_issue(key)
+        if c:
+            withheld = outside_text(c["outside"], c["body"])
+            out[key] = dict(key=key, title=c["title"], state=c["state"], outside=c["outside"],
+                            snippet=None if withheld else re.sub(r"\s+", " ", c["body"])[:300])
+    return out
+
+
+def given_reasons(r, listed):
+    """12-R11: the model's reasons for the links it was asked about (listed, {key: entry of bare_links}) as related
+    lines by key: a listed key only, its first entry, and a reason that is not empty once neutralised. They never
+    link anything."""
+    out, seen = {}, set()
+    for x in r.get("reasons") or []:
+        key = model_key(x.get("repo"), x.get("issue")) if isinstance(x, dict) else None
+        if key in listed and key not in seen:
+            seen.add(key)
+            if neutralise(x.get("reason") or "", 400):
+                out[key] = related_lines([(listed[key], x["reason"])], ())[0]
+    return out
 
 
 def pick_related(cands, r, already):
@@ -2172,7 +2219,8 @@ def run_duplicates(run, keys, forced, mirrored):
 
 def apply_relations(issue, r, cands, run, rec):
     """Links the picks and merges the related section of the triage comment, also when nothing new was
-    linked; writes the section and the ledger only when something changed."""
+    linked, with the reasons the run asked for (12-R11) in place of lines without one; writes the section and the
+    ledger only when something changed."""
     changes, updated = [], False
     linked = link_related(issue, pick_related(cands, r, issue["related"]), run, changes)
     found = find_comment(issue, TRIAGE_MARK)
@@ -2180,7 +2228,11 @@ def apply_relations(issue, r, cands, run, rec):
     if earlier is None:
         log(f"{issue['key']}: no triage comment with a related section to update")
     else:
-        section = related_section(issue, earlier, linked, run)
+        asked = given_reasons(r, run.asked.get(issue["key"], {}))
+        section = related_section(issue, earlier, linked, run, asked=asked)
+        recovered = len(set(f"- {line}" for line in asked.values()) & set(section.split("\n")))
+        if recovered:
+            changes.append(f"reasons for earlier links: {recovered}")
         body = finish_body([RELATED_SECTION_RE.sub(lambda m: m.group(1) + section + m.group(3), found[1], count=1)])
         if body != found[1]:
             if run.dry:
@@ -2563,21 +2615,38 @@ def load_state():
                           if isinstance(v, list) and all(isinstance(x, str) for x in v)}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
-    # the candidate search that relations_checked belongs to (SEARCH_VERSION; absent or unreadable: 1)
+    # the candidate search that relations_checked belongs to (SEARCH_VERSION; absent or unreadable: 1), and the issues
+    # whose relations run of the re-check asked for the reasons of links without one, by that version (12-R11)
     v = state.get("search_version")
     state["search_version"] = v if type(v) is int and v >= 1 else 1
+    state["reasons_asked"] = {k: v for k, v in _items(state.get("reasons_asked")) if type(v) is int}
     return state
 
 
 def new_search(state):
     """The one-time relations re-check after a change of the candidate search (39-R23, KTD14): when SEARCH_VERSION
-    differs from the version the state's relations marks belong to, they are cleared, so every open triaged issue
-    gets one relations run with the new search, and the state records the version. A fresh or lost state has nothing
-    to clear; a dry run clears in memory only."""
+    differs from the version the state's relations marks belong to, they are cleared, the reasons_asked marks with
+    them, so every open triaged issue gets one relations run with the new search, and the state records the version.
+    A fresh or lost state has nothing to clear; a dry run clears in memory only."""
     if state["search_version"] != SEARCH_VERSION:
         log(f"search version {state['search_version']} -> {SEARCH_VERSION}: relations marks cleared for a re-check")
-        state["relations_checked"] = {}
+        state["relations_checked"], state["reasons_asked"] = {}, {}
         state["search_version"] = SEARCH_VERSION
+
+
+def asks_reasons(state, key):
+    """Whether the issue's relations run belongs to the re-check of a new search (39-R23), which also asks for the
+    reasons of its links without one (12-R11): the search is version 2 or later, and the issue has no reasons_asked
+    mark under it."""
+    return SEARCH_VERSION >= 2 and state["reasons_asked"].get(key) != SEARCH_VERSION
+
+
+def mark_checked(state, key, mode):
+    """The issue's related issues were checked with this search; a relations run of the re-check also asked for its
+    reasons, so they are not asked again under this search version (12-R11)."""
+    state["relations_checked"][key] = now_iso()
+    if mode == "relations" and asks_reasons(state, key):
+        state["reasons_asked"][key] = SEARCH_VERSION
 
 
 def save_state(state):
@@ -2594,8 +2663,9 @@ class Run:
     the day's spend (spend(usd, outside)) and its limit check (over_limit(outside, cap): would a call with worst
     case cap pass a limit), the index of all issues, the report, notice and outage lists, the Priority
     re-evaluation triggers that fired, by issue key ({trigger id: what changed, in the script's own words}), the
-    comments the duplicate check read, by issue key, whether an outage stopped that check for the run, and the
-    completed candidate searches, by issue key (candidates())."""
+    comments the duplicate check read, by issue key, whether an outage stopped that check for the run, the
+    completed candidate searches, by issue key (candidates()), and the links without a reason that the run asks the
+    model about, by issue key ({key: entry of bare_links}, 12-R11)."""
 
     def __init__(self, state, dry, index=None, report=None, notices=None, spend=None, over_limit=None, outages=None):
         self.state, self.dry = state, dry
@@ -2605,7 +2675,7 @@ class Run:
         self.outages = [] if outages is None else outages
         self.spend, self.over_limit = spend, over_limit
         self.triggers, self.threads, self.check_down = {}, {}, False
-        self.searches = {}
+        self.searches, self.asked = {}, {}
 
     def save(self):
         """state.json now, atomically; a dry run saves nothing."""
@@ -2686,9 +2756,10 @@ def configure(path, state, notices):
         raise ConfigError("no configured project can run")
 
 
-def make_batches(work, triggers):
+def make_batches(work, triggers, asked=None):
     """One mode and one project per batch; outside threads alone; each batch directory holds only its own
-    context files, which name the Priority re-evaluation triggers (by issue key) that fired."""
+    context files, which name the Priority re-evaluation triggers (by issue key) that fired and list the links
+    without a reason the run asks about (asked, by issue key; 12-R11)."""
     shutil.rmtree(CONTEXT, ignore_errors=True)
     groups = []
     for mode, m in MODES.items():
@@ -2702,7 +2773,8 @@ def make_batches(work, triggers):
         batch_dir = os.path.join(CONTEXT, f"batch-{i}")
         os.makedirs(batch_dir)
         for w in group:
-            w["context"] = write_context(w["issue"], w["cands"], batch_dir, triggers.get(w["issue"]["key"]))
+            key = w["issue"]["key"]
+            w["context"] = write_context(w["issue"], w["cands"], batch_dir, triggers.get(key), (asked or {}).get(key))
         batches.append((mode, group, batch_dir))
     return batches
 
@@ -2840,6 +2912,8 @@ def main():
                 if over_limit(not issue["trusted"]):
                     continue
                 cands, complete = ({}, False) if mode == "priority" else run.candidates(issue)
+                if mode == "relations" and complete and asks_reasons(state, key):
+                    run.asked[key] = bare_links(issue, run)     # the re-check asks for the reasons (12-R11)
             except Outage:
                 raise
             except RuntimeError as e:
@@ -2851,11 +2925,11 @@ def main():
             if mode == "relations" and not complete:
                 count_fail(state, key, "related-issue search incomplete", notices)
                 continue
-            if mode == "relations" and not cands:
+            if mode == "relations" and not cands and not run.asked.get(key):
                 if key in state["pending_reasons"]:       # an interrupted run's reasons: merged without the model
                     merge_only.append(dict(issue=issue, mode=mode, cands={}, complete=complete))
                 elif not args.dry_run:
-                    state["relations_checked"][key] = now_iso()
+                    mark_checked(state, key, mode)
                 continue
             work.append(dict(issue=issue, mode=mode, cands=cands, complete=complete))
         if not args.only:
@@ -2866,7 +2940,7 @@ def main():
         outage(e, "loading issues")
         return finish()
 
-    batches = make_batches(work, run.triggers)
+    batches = make_batches(work, run.triggers, run.asked)
     if batches:
         log(f"model work: {len(work)} issues in {len(batches)} batches (dry={args.dry_run})")
 
@@ -2905,7 +2979,7 @@ def main():
                 continue
             state["fails"].pop(key, None)
             if w["complete"] and not args.dry_run:
-                state["relations_checked"][key] = now_iso()
+                mark_checked(state, key, mode)
             elif mode == "full":           # candidates the search missed were never compared: the backfill's due
                 dup_mark(run, key, False)
             if mode in ("full", "priority") and not args.dry_run:

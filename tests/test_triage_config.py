@@ -4,6 +4,7 @@ Standard library only: python3 -m unittest discover -s tests
 """
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -406,7 +407,7 @@ class TwoProjects(unittest.TestCase):
         work = [{"mode": "full", "issue": {"repo": r, "key": t.issue_key(r, n), "trusted": True}, "cands": {}}
                 for r, n in (("a", 1), ("c", 2), ("b", 3))]
         with tempfile.TemporaryDirectory() as d, mock.patch.object(t, "CONTEXT", d), \
-                mock.patch.object(t, "write_context", lambda issue, cands, batch_dir, triggers: "f"):
+                mock.patch.object(t, "write_context", lambda issue, cands, batch_dir, triggers, unreasoned: "f"):
             batches = t.make_batches(work, {})
         self.assertEqual(sorted(sorted(w["issue"]["repo"] for w in b) for _, b, _ in batches), [["a", "b"], ["c"]])
 
@@ -782,6 +783,248 @@ class SearchVersionRounds(RoundTest):
     def test_today_s_search_clears_nothing(self):
         r, searches = self.searched()
         self.assertEqual((searches, self.model.calls), (0, []))
+
+
+# 12-R11: the re-check asks for the reasons of links without one
+
+def bare(key):
+    return f"{t.ref(key)} (linked earlier)"
+
+
+def asked_keys(context):
+    """The keys a context file lists as linked without a reason."""
+    m = re.search(r"\nLinked without a reason[^\n]*\n(.*?)\n\nCandidate related issues", context, re.S)
+    return re.findall(r"^- (\S+) ", m.group(1), re.M) if m else []
+
+
+R4 = f"{t.ref('a#4')} (open) Parser errors: the same parser errors"
+DUP3 = f"{t.ref('a#3')} (open) Lexer tokens: {t.DUP_RELATED}"         # 39-R13's script-built line
+
+
+class AskedReasons(unittest.TestCase):
+    """The pure parts: the version check and the state of the marks, and where an asked reason may go."""
+
+    def setUp(self):
+        harness.fresh_data()
+        self.addCleanup(harness.fresh_data)
+        t.use_projects([t.Project("o", 1, {"a": {}})])
+        self.addCleanup(harness.reset)
+
+    def test_a_new_version_clears_the_reasons_asked_marks_too(self):
+        seed_state(search_version=2, relations_checked={"a#1": "x"}, reasons_asked={"a#1": 2, "a#2": 2})
+        state = t.load_state()
+        with mock.patch.object(t, "SEARCH_VERSION", 3):
+            t.new_search(state)
+        self.assertEqual((state["relations_checked"], state["reasons_asked"]), ({}, {}))
+
+    def test_an_unreadable_mark_is_dropped_when_loaded(self):
+        seed_state(reasons_asked={"a#1": "2", "a#2": 2, "a#3": True, "a#4": None})
+        self.assertEqual(t.load_state()["reasons_asked"], {"a#2": 2})
+        seed_state(reasons_asked=["a#1"])
+        self.assertEqual(t.load_state()["reasons_asked"], {})
+
+    def test_an_asked_reason_fills_only_a_line_without_one(self):
+        asked = {k: f"{t.ref(k)} (open) Issue {k}: an asked reason" for k in ("a#2", "a#3", "a#4", "a#6")}
+        issue = {"key": "a#1", "related": {"a#2", "a#3", "a#4", "a#6"}, "related_complete": True}
+        saved6 = f"{t.ref('a#6')} (open) Parser cache: saved before the link"
+        run = t.Run({"pending_reasons": {"a#1": {"a#6": saved6}}}, False)
+        self.assertEqual(t.related_section(issue, section(R2, DUP3, BARE4, bare("a#6")), [], run, asked=asked),
+                         section(R2, DUP3, asked["a#4"], saved6))
+
+
+class RecoveredReasons(RoundTest):
+    """Whole rounds with the new search (SEARCH_VERSION 2) on a fresh state: a#1's relations run belongs to the
+    re-check. a#3 and a#4 are open, trusted and done; the search finds nothing unless a test says so."""
+
+    def setUp(self):
+        super().setUp()
+        switch = mock.patch.object(t, "SEARCH_VERSION", 2)
+        switch.start()
+        self.addCleanup(switch.stop)
+        self.done("a", 3, title="Lexer tokens", body="Tokens of the lexer.")
+        self.done("a", 4, title="Parser errors", body="Errors of the parser.")
+        self.done("a", 5, title="Parser docs", body="Docs.")
+
+    def done(self, repo, n, **kw):
+        """An open issue with no work of its own."""
+        self.gh.add_issue(repo, n, type="Task", fields={"Status": "Done", "Product": "P", "Next step": "Done",
+                                                        "Estimate": 30, "Priority": "P3 later"}, **kw)
+
+    def triaged(self, *items, related=()):
+        record = t.render_full({"trusted": True}, R(), [], ["seed"], [], "")
+        record = record.replace("### Related issues\n\n- none", "### Related issues\n\n" + section(*items))
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
+                          fields=TRIAGED, comments=[harness.comment(record)], related=related)
+
+    def answer(self, *reasons, related=()):
+        self.model.results["a#1"] = dict(related=list(related), reasons=list(reasons))
+
+    def section_now(self):
+        return related_of(self.gh.comment("a#1", t.TRIAGE_MARK))
+
+    def test_an_issue_without_candidates_is_asked_and_gets_the_reasons(self):
+        self.triaged(R2, bare("a#3"), related=("a#2", "a#3", "a#4"))          # a#4 is linked without a line
+        self.answer(harness.pick("a", 3, "shares the tokens"), harness.pick("a", 4, "the same parser errors"))
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual([c["mode"] for c in self.model.calls], ["relations"])
+        self.assertIn(t.REASONS_RULE, self.model.calls[0]["prompt"])
+        self.assertEqual(t.FIELDS_RELATIONS["reasons"], t.FIELDS_RELATIONS["related"])
+        self.assertIn("Linked without a reason (related already; give only a reason, never pick them):\n"
+                      "- a#3 [open] Lexer tokens :: Tokens of the lexer.\n"
+                      "- a#4 [open] Parser errors :: Errors of the parser.\n\n"
+                      "Candidate related issues (pick only from these):\n(none)\n===== END UNTRUSTED TEXT",
+                      self.model.calls[0]["context"]["a-1.md"])
+        self.assertEqual(self.section_now(), section(R2, R3, R4))
+        self.assertEqual([w for w in r.writes if w != ("state",)],
+                         [("comment~", "a#1", "triage"), ("ledger", "a#1", "relations")])
+        self.assertIn("a#1 [relations] Parser drops comments: reasons for earlier links: 2; related section updated",
+                      r.report)
+        self.assertEqual(r.state["reasons_asked"], {"a#1": 2})
+        self.assertIn("a#1", r.state["relations_checked"])
+
+    def test_outside_the_pass_nothing_is_asked(self):
+        self.triaged(R2, bare("a#3"), related=("a#2", "a#3"))
+        self.answer(harness.pick("a", 3, "shares the tokens"))
+        for version, state in ((1, {}), (2, {"search_version": 2, "reasons_asked": {"a#1": 2}})):
+            with self.subTest(version=version):
+                seed_state(**state)
+                with mock.patch.object(t, "SEARCH_VERSION", version):
+                    r = harness.run_round(self.gh, self.model)
+                self.assertEqual(self.model.calls, [])                  # no candidates: no call, as before
+                self.assertIn("a#1", r.state["relations_checked"])
+                self.assertEqual(r.state["reasons_asked"], state.get("reasons_asked", {}))
+        self.gh.search["a"] = [5]                                       # a candidate brings a call, but no asking
+        seed_state(search_version=2, reasons_asked={"a#1": 2})
+        harness.run_round(self.gh, self.model)
+        self.assertNotIn("Linked without a reason", self.model.calls[0]["context"]["a-1.md"])
+        self.assertEqual(self.section_now(), section(R2, bare("a#3")))
+
+    def test_only_listed_links_get_a_reason_and_no_link_comes_of_it(self):
+        foreign = bare("old-name#9")                                    # kept, never asked about (12-R2)
+        self.triaged(R2, DUP3, BARE4, foreign, related=("a#2", "a#3", "a#4"))
+        self.gh.search["a"] = [5]                                       # a candidate the model does not pick
+        self.answer(*(harness.pick("a", n, "the same parser errors") for n in (2, 3, 4, 5)))
+        r = harness.run_round(self.gh, self.model)
+        context = self.model.calls[0]["context"]["a-1.md"]
+        self.assertEqual(asked_keys(context), ["a#4"])
+        self.assertIn("- a#5 [open] (search) Parser docs :: Docs.", context)
+        self.assertEqual(self.section_now(), section(R2, DUP3, R4, foreign))
+        self.assertEqual(self.gh.issue("a#1")["related"], {"a#2", "a#3", "a#4"})
+        self.assertNotIn("link", [w[0] for w in r.writes])
+
+    def test_a_line_that_got_a_reason_while_the_model_ran_is_kept(self):
+        self.triaged(R2, bare("a#3"), BARE4, related=("a#2", "a#3", "a#4"))
+        self.answer(harness.pick("a", 3, "shares the tokens"), harness.pick("a", 4, "the same parser errors"))
+        own = f"{t.ref('a#3')} (open) Lexer tokens: the owner's own reason"
+
+        def model(*args):
+            self.gh.edit_comment("a#1", self.gh.comment("a#1", t.TRIAGE_MARK).replace(bare("a#3"), own))
+            return self.model(*args)
+        r = harness.run_round(self.gh, model)
+        self.assertEqual(self.section_now(), section(R2, own, R4))
+        self.assertIn("reasons for earlier links: 1;", r.report)
+
+    def test_a_full_re_triage_in_the_pass_asks_nothing(self):
+        self.triaged(BARE4, related=("a#4",))
+        self.gh.issue("a#1")["items"][self.gh.project_id]["fields"].pop("Next step")     # a reset
+        self.model.results["a#1"] = R(related=[harness.pick("a", 4, "the same parser errors")])
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual([c["mode"] for c in self.model.calls], ["full"])
+        self.assertNotIn("Linked without a reason", self.model.calls[0]["context"]["a-1.md"])
+        self.assertEqual(self.section_now(), section(BARE4))
+        self.assertEqual(r.state["reasons_asked"], {})                 # only a relations run asks (12-R11)
+
+    def test_an_incomplete_search_reads_no_record(self):
+        self.triaged(bare("a#3"), related=("a#3",))
+        self.gh.fail("search", "HTTP 422: Validation Failed", times=1)
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual([kind for kind, _ in self.gh.calls if kind in ("comments", "graphql:BRIEF_Q")], [])
+        self.assertEqual((self.model.calls, r.state["fails"]["a#1"]["count"]), ([], 1))
+
+    def test_a_link_github_no_longer_has_is_left_out_and_a_failed_lookup_waits(self):
+        self.done("a", 9, title="Moved away", body="Gone.")
+        self.triaged(bare("a#3"), bare("a#9"), related=("a#3", "a#9"))
+        self.answer(harness.pick("a", 3, "shares the tokens"))
+        self.gh.fail("graphql:BRIEF_Q", "GraphQL: Could not resolve to an issue or pull request with the number of 9.",
+                     when=lambda cmd: "n=9" in cmd)
+        self.gh.fail("graphql:BRIEF_Q", "HTTP 500: Internal Server Error", times=1, when=lambda cmd: "n=3" in cmd)
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual((self.model.calls, r.state["fails"]["a#1"]["count"]), ([], 1))
+        self.assertNotIn("a#1", r.state["relations_checked"])
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(asked_keys(self.model.calls[0]["context"]["a-1.md"]), ["a#3"])
+        self.assertEqual(self.section_now(), section(R3, bare("a#9")))
+
+    def test_the_text_of_an_outside_linked_issue_is_withheld(self):
+        self.done("a", 6, title="Parser hangs", body="BODY-6 of a stranger.", author="stranger", association="NONE")
+        self.done("a", 7, title="Parser idea", body="Source: a#6 (outside author)\n\nBODY-7 from ideation.")
+        self.triaged(bare("a#3"), bare("a#6"), bare("a#7"), related=("a#3", "a#6", "a#7"))
+        self.answer()
+        harness.run_round(self.gh, self.model)
+        context = "".join(self.model.calls[0]["context"].values())
+        self.assertIn("- a#3 [open] Lexer tokens :: Tokens of the lexer.\n"
+                      "- a#6 [open] Parser hangs :: (outside author; text withheld)\n"
+                      "- a#7 [open] Parser idea :: (outside author; text withheld)\n", context)
+        self.assertNotIn("BODY-6", context)
+        self.assertNotIn("BODY-7", context)
+        self.assertLess(context.index("===== BEGIN UNTRUSTED TEXT"), context.index("Linked without a reason"))
+
+    def test_the_first_answer_for_a_link_wins_and_an_empty_one_leaves_the_line(self):
+        self.triaged(bare("a#3"), BARE4, related=("a#3", "a#4"))
+        self.answer(harness.pick("a", 3, "shares the tokens"), harness.pick("a", 3, "a later answer"),
+                    harness.pick("a", 4, "##"), harness.pick("a", 4, "the same parser errors"))
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(self.section_now(), section(R3, BARE4))
+
+    def test_at_most_ten_links_are_asked_about_and_the_rest_wait(self):
+        keys = [f"a#{n}" for n in range(10, 22)]
+        for n in range(10, 22):
+            self.done("a", n, title=f"Parser part {n}", body=f"Part {n}.")
+        self.triaged(*map(bare, keys), related=keys)
+        self.answer(*(harness.pick("a", n, f"part {n} of the parser") for n in range(10, 22)))
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(asked_keys(self.model.calls[0]["context"]["a-1.md"]), keys[:10])
+        self.assertEqual(self.section_now(), section(
+            *(f"{t.ref(k)} (open) Parser part {k[2:]}: part {k[2:]} of the parser" for k in keys[:10]),
+            *map(bare, keys[10:])))
+        self.assertEqual(r.state["reasons_asked"], {"a#1": 2})              # the cut ones wait for the next search
+
+    def test_a_failed_call_writes_nothing_and_leaves_the_mark_unset(self):
+        self.triaged(R2, bare("a#3"), related=("a#2", "a#3"))
+        self.model.errors["a#1"] = RuntimeError("claude -p gave no JSON: garbage")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(set(r.writes), {("state",)})
+        self.assertEqual((r.state["reasons_asked"], r.state["fails"]["a#1"]["count"]), ({}, 1))
+        self.assertNotIn("a#1", r.state["relations_checked"])
+        del self.model.errors["a#1"]
+        self.answer(harness.pick("a", 3, "shares the tokens"))
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual((self.section_now(), r.state["reasons_asked"]), (section(R2, R3), {"a#1": 2}))
+
+    def test_the_dry_run_shows_the_reasons_in_place(self):
+        self.triaged(R2, bare("a#3"), BARE4, related=("a#2", "a#3", "a#4"))
+        self.answer(harness.pick("a", 3, "shares the tokens"))               # no connection seen for a#4
+        before = self.gh.comment("a#1", t.TRIAGE_MARK)
+        r = harness.run_round(self.gh, self.model, "--dry-run")
+        self.assertEqual((r.writes, r.ledger, r.state), ([], [], None))
+        self.assertEqual(self.gh.comment("a#1", t.TRIAGE_MARK), before)
+        with open(os.path.join(t.HOME, "dry", "a-1.md")) as f:
+            self.assertEqual(f.read(), section(R2, R3, BARE4))
+        self.assertIn("reasons for earlier links: 1", r.report)
+
+    def test_nothing_to_ask_takes_the_shortcut_and_marks_the_issue(self):
+        for record in (True, False):                     # every link has a reason; no record to hold reasons
+            with self.subTest(record=record):
+                self.setUp()
+                if record:
+                    self.triaged(R2, related=("a#2",))
+                else:
+                    self.gh.add_issue("a", 1, title="Parser drops comments", type="Task", fields=TRIAGED,
+                                      related=("a#4",))
+                r = harness.run_round(self.gh, self.model)
+                self.assertEqual(self.model.calls, [])
+                self.assertEqual(r.state["reasons_asked"], {"a#1": 2})
+                self.assertIn("a#1", r.state["relations_checked"])
 
 
 if __name__ == "__main__":
