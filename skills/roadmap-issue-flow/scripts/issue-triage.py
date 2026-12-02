@@ -107,10 +107,11 @@ DAILY_USD_LIMIT = 3.0
 DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outside authors
 SEARCH_INTERVAL_S = 6.5        # GitHub semantic/hybrid search: 10 requests per minute
 SEARCH_RESULTS = 8
-# the candidate search (#8, #39): 1 sends the whole title and the body's start, 2 short sets of distinctive terms,
-# because hybrid search returns only issues that hold every word of the query
+# the candidate search (#8, #39): 1 sends the whole title and the body's start, 2 adds short sets of distinctive
+# terms, because hybrid search's word match needs every word of the query and its meaning match alone misses some
 SEARCH_VERSION = 1
-SEARCH_SETS = 3                # term-set queries per repository and issue
+SEARCH_QUERIES = 5             # searches per repository and issue in version 2: version 1's two, then the term sets
+SEARCH_SETS = 3                # term sets per repository and issue
 SET_TERMS = 4                  # terms in a body set; a last one of 1-2 terms gives its first term to the set before
 MAX_MENTIONS = 30
 REASONS_PER_ISSUE = 10         # links without a reason one relations run of the re-check asks about (12-R11)
@@ -558,10 +559,19 @@ def search_terms(text):
 
 def search_queries(issue, version):
     """The texts the candidate search sends to each repository for issue. Version 1: the title and the body's start
-    as they are. Version 2: up to SEARCH_SETS short sets of terms. The first is the title's first 5 terms, filled up
-    to 3 from the body; the others hold the body's other terms in order, SET_TERMS each."""
+    as they are. Version 2: version 1's queries, then the term sets of term_sets that differ from them in more than
+    case, at most SEARCH_QUERIES. The whole texts find most related issues by meaning; the short sets add some whose
+    wording shares only a few terms (recall on 02.12.2026, #39: version 1's queries 47/65, the sets alone 34/65)."""
+    today = list(dict.fromkeys(q for q in (query_text(issue["title"]), query_text(issue["body"])) if q))
     if version < 2:
-        return list(dict.fromkeys(q for q in (query_text(issue["title"]), query_text(issue["body"])) if q))
+        return today
+    sent = {tuple(q.casefold().split()) for q in today}
+    return (today + [s for s in term_sets(issue) if tuple(s.split()) not in sent])[:SEARCH_QUERIES]
+
+
+def term_sets(issue):
+    """Up to SEARCH_SETS short sets of distinctive terms of issue. The first is the title's first 5 terms, filled up
+    to 3 from the body; the others hold the body's other terms in order, SET_TERMS each."""
     title = list(dict.fromkeys(search_terms(issue["title"])))
     body = [w for w in dict.fromkeys(search_terms(issue["body"])) if w not in title]
     fill = max(0, 3 - len(title))

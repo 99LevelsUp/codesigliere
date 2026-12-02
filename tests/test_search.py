@@ -37,16 +37,55 @@ def queries(title, body="", version=2):
     return t.search_queries({"title": title, "body": body}, version)
 
 
+def sets(title, body=""):
+    """Version 2's short term sets alone (term_sets), which search_queries adds to today's two queries."""
+    return t.term_sets({"title": title, "body": body})
+
+
+def operators(q):
+    return re.findall(r"\b(?:OR|AND|NOT)\b", q)
+
+
 class QueryBuilder(SafetyTest):
+    def test_version_2_sends_today_s_queries_first_then_the_term_sets(self):
+        # the recall table of 02.12.2026 on #39: today's queries 47/65, the term sets alone 34/65, both 51/65
+        today = queries(LONG_TITLE, LONG_BODY, version=1)
+        self.assertEqual(len(today), 2)
+        self.assertEqual(queries(LONG_TITLE, LONG_BODY),
+                         [*today, "cockpit battery gauge shows stale", "keeps brick dropped connection",
+                          "see api updates redraws"])
+
+    def test_a_term_set_equal_to_one_of_today_s_queries_is_not_sent_twice(self):
+        self.assertEqual(queries("Parser drops comments"), ["Parser drops comments"])
+        self.assertEqual(queries("Fix crash", "parser drops comments today"),
+                         ["Fix crash", "parser drops comments today", "fix crash parser", "drops comments today"])
+
+    def test_at_most_search_queries_per_repository(self):
+        self.assertEqual(t.SEARCH_QUERIES, 5)
+        body = " ".join(f"word{c}" for c in "abcdefghijklmnopqrstuvwxyz")
+        with mock.patch.object(t, "SEARCH_SETS", 6):
+            got = queries("Alpha bravo charlie delta", body)
+        self.assertEqual(len(got), t.SEARCH_QUERIES)
+        self.assertEqual(got[:2], queries("Alpha bravo charlie delta", body, version=1))
+
+    def test_version_2_carries_no_qualifier_path_operator_code_or_url(self):
+        for q in queries(LONG_TITLE + " OR repo:x/y", LONG_BODY + "\nAND NOT -excluded `code span` www.a.b/c"):
+            with self.subTest(query=q):
+                self.assertNotRegex(q, r"[:/`]")
+                self.assertEqual(operators(q), [])
+                self.assertNotIn("http", q)
+                self.assertNotIn("example", q)
+                self.assertNotIn("code span", q)
+
     def test_a_long_title_and_body_give_two_or_three_sets_of_three_to_five_terms(self):
-        sets = queries(LONG_TITLE, LONG_BODY)
-        self.assertIn(len(sets), (2, 3))
-        for q in sets:
+        sets_ = sets(LONG_TITLE, LONG_BODY)
+        self.assertIn(len(sets_), (2, 3))
+        for q in sets_:
             with self.subTest(query=q):
                 self.assertTrue(3 <= len(q.split()) <= 5, q)
 
-    def test_no_query_carries_search_syntax_code_or_urls(self):
-        for q in queries(LONG_TITLE + " OR repo:x/y", LONG_BODY + "\nAND NOT -excluded `code span` www.a.b/c"):
+    def test_no_term_set_carries_search_syntax_code_or_urls(self):
+        for q in sets(LONG_TITLE + " OR repo:x/y", LONG_BODY + "\nAND NOT -excluded `code span` www.a.b/c"):
             with self.subTest(query=q):
                 self.assertNotRegex(q, r"[:/`]")
                 self.assertNotRegex(q, r"(?i)\b(or|and|not)\b")
@@ -58,54 +97,54 @@ class QueryBuilder(SafetyTest):
                 self.assertFalse(any(w.startswith("-") for w in q.split()), q)     # a leading - negates a word
 
     def test_title_terms_come_first_and_terms_are_unique(self):
-        sets = queries("Parser drops Parser comments", "The parser drops comments in nested blocks of macro files.")
-        self.assertEqual(sets[0].split()[:3], ["parser", "drops", "comments"])
-        words = " ".join(sets).split()
-        self.assertEqual(len(words), len(set(words)), sets)
+        got = sets("Parser drops Parser comments", "The parser drops comments in nested blocks of macro files.")
+        self.assertEqual(got[0].split()[:3], ["parser", "drops", "comments"])
+        words = " ".join(got).split()
+        self.assertEqual(len(words), len(set(words)), got)
 
     def test_terms_are_case_folded_without_stop_words_short_words_or_numbers(self):
-        self.assertEqual(queries("The Parser IS dropping 42 comments in v2 of it since 2026"),
+        self.assertEqual(sets("The Parser IS dropping 42 comments in v2 of it since 2026"),
                          ["parser dropping comments since"])
 
     def test_code_spans_urls_and_a_leading_hyphen_give_no_terms(self):
-        self.assertEqual(queries("Parser drops comments", "See `parse_tree()` at https://example.com/path -excluded today"),
+        self.assertEqual(sets("Parser drops comments", "See `parse_tree()` at https://example.com/path -excluded today"),
                          ["parser drops comments", "see excluded today"])
 
     def test_a_short_title_only_issue_gives_one_set(self):
-        self.assertEqual(queries("Parser drops comments"), ["parser drops comments"])
-        self.assertEqual(queries("Fix crash"), ["fix crash"])
+        self.assertEqual(sets("Parser drops comments"), ["parser drops comments"])
+        self.assertEqual(sets("Fix crash"), ["fix crash"])
 
     def test_sets_follow_the_terms_in_order(self):
         body = " ".join(f"word{c}" for c in "abcdefghijklmn")
-        self.assertEqual(queries("Alpha bravo charlie delta", body),
+        self.assertEqual(sets("Alpha bravo charlie delta", body),
                          ["alpha bravo charlie delta", "worda wordb wordc wordd", "worde wordf wordg wordh"])
 
     def test_the_title_s_three_to_five_terms_are_the_first_set(self):
-        self.assertEqual(queries("Parser drops comments", "nested blocks macro files"),
+        self.assertEqual(sets("Parser drops comments", "nested blocks macro files"),
                          ["parser drops comments", "nested blocks macro files"])
-        self.assertEqual(queries("Alpha bravo charlie delta echo", "foxtrot golf hotel"),
+        self.assertEqual(sets("Alpha bravo charlie delta echo", "foxtrot golf hotel"),
                          ["alpha bravo charlie delta echo", "foxtrot golf hotel"])
 
     def test_a_title_of_more_than_five_terms_gives_its_first_five(self):
-        self.assertEqual(queries("Alpha bravo charlie delta echo foxtrot", "golf hotel india"),
+        self.assertEqual(sets("Alpha bravo charlie delta echo foxtrot", "golf hotel india"),
                          ["alpha bravo charlie delta echo", "golf hotel india"])
 
     def test_a_title_of_fewer_than_three_terms_takes_the_body_s_first_terms(self):
-        self.assertEqual(queries("Fix crash", "parser drops comments today"), ["fix crash parser", "drops comments today"])
+        self.assertEqual(sets("Fix crash", "parser drops comments today"), ["fix crash parser", "drops comments today"])
 
     def test_a_last_body_set_of_one_or_two_terms_gives_its_first_term_to_the_set_before(self):
         title = "Alpha bravo charlie delta"
-        self.assertEqual(queries(title, "echo foxtrot golf hotel india"),
+        self.assertEqual(sets(title, "echo foxtrot golf hotel india"),
                          ["alpha bravo charlie delta", "echo foxtrot golf hotel india"])
-        self.assertEqual(queries(title, "echo foxtrot golf hotel india juliet"),
+        self.assertEqual(sets(title, "echo foxtrot golf hotel india juliet"),
                          ["alpha bravo charlie delta", "echo foxtrot golf hotel india"])
-        self.assertEqual(queries(title, "echo foxtrot golf"), ["alpha bravo charlie delta", "echo foxtrot golf"])
+        self.assertEqual(sets(title, "echo foxtrot golf"), ["alpha bravo charlie delta", "echo foxtrot golf"])
 
     def test_one_or_two_body_terms_alone_give_no_set(self):
-        self.assertEqual(queries("Alpha bravo charlie delta", "echo foxtrot"), ["alpha bravo charlie delta"])
+        self.assertEqual(sets("Alpha bravo charlie delta", "echo foxtrot"), ["alpha bravo charlie delta"])
 
     def test_the_source_line_gives_no_terms(self):
-        self.assertEqual(queries("Parser drops comments", "Source: owner, Telegram 01.12.2026"),
+        self.assertEqual(sets("Parser drops comments", "Source: owner, Telegram 01.12.2026"),
                          ["parser drops comments"])
 
     def test_version_1_gives_today_s_queries(self):
@@ -133,11 +172,12 @@ class Search(SafetyTest):
             cands, complete = t.find_candidates(issue)
         return calls, complete
 
-    def test_version_2_sends_each_term_set_to_each_repository(self):
+    def test_version_2_sends_today_s_queries_and_each_term_set_to_each_repository(self):
         issue = issue_for_context(key="a#1", number=1, title=LONG_TITLE, body=LONG_BODY)
         calls, complete = self.search(issue, 2)
-        sets = ["cockpit battery gauge shows stale", "keeps brick dropped connection", "see api updates redraws"]
-        self.assertEqual(calls, [f"is:issue repo:o/{repo} {q}" for repo in ("a", "b") for q in sets])
+        sets_ = ["cockpit battery gauge shows stale", "keeps brick dropped connection", "see api updates redraws"]
+        today = t.search_queries(issue, 1)
+        self.assertEqual(calls, [f"is:issue repo:o/{repo} {q}" for repo in ("a", "b") for q in [*today, *sets_]])
         self.assertTrue(complete)
 
     def test_version_1_sends_today_s_two_queries(self):
@@ -237,13 +277,16 @@ class RecallTool(unittest.TestCase):
         self.assertEqual(len(self.searches()), len(set(self.searches())), self.searches())
 
     def test_a_failed_search_counts_as_failed_never_as_not_found(self):
-        path = self.reference("a#1 a#2\na#4 a#5\n")
+        # version 2's only query for a#4 is version 1's, so both fail on the same search; a#1's second line comes after
+        # the outage and is not searched
+        path = self.reference("a#1 a#2\na#4 a#5\na#1 b#3\n")
         self.gh.fail("search", "HTTP 502: Bad Gateway", when=lambda cmd: any("repo:o/a parser" in a.lower() for a in cmd))
         code, out = self.run_tool(path)
         rows = [line for line in out.splitlines() if line.startswith("|")]
-        self.assertIn(f"| {t.ref('a#4')} | {t.ref('a#5')} | failed | not searched |", rows)
+        self.assertIn(f"| {t.ref('a#4')} | {t.ref('a#5')} | failed | failed |", rows)
+        self.assertIn(f"| {t.ref('a#1')} | {t.ref('b#3')} | not searched | not searched |", rows)
         self.assertIn("| Recall | | 0/1 | 1/1 |", rows)
-        self.assertIn("1 failed, 1 not searched", out)
+        self.assertIn("2 failed, 2 not searched", out)
         failed_at = next(i for i, q in enumerate(self.searches()) if "repo:o/a parser" in q.lower())
         self.assertEqual(len(self.searches()), failed_at + 1, "searching went on after the outage")
 

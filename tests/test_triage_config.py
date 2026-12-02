@@ -770,12 +770,13 @@ class SearchVersionRounds(RoundTest):
         return r, sum(kind == "search" for kind, _ in self.gh.calls[start:])
 
     def test_a_search_change_re_checks_every_triaged_issue_once(self):
+        one = len(t.search_queries({"title": "Parser drops comments", "body": "The parser drops comments."}, 2))
         with mock.patch.object(t, "SEARCH_VERSION", 2):
             r, searches = self.searched("--dry-run")
-            self.assertEqual(searches, 1)                                # the dry run selects a#1 again
+            self.assertEqual(searches, one)                              # the dry run selects a#1 again
             self.assertEqual(r.state, {"relations_checked": {"a#1": "2026-11-01T00:00:00+00:00"}})   # unsaved
             r, searches = self.searched()
-            self.assertEqual((searches, r.state["search_version"]), (1, 2))
+            self.assertEqual((searches, r.state["search_version"]), (one, 2))
             self.assertIn("a#1", r.state["relations_checked"])
             r, searches = self.searched()                                # the next round clears nothing
             self.assertEqual(searches, 0)
