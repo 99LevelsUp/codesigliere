@@ -630,6 +630,15 @@ class RelatedRounds(RoundTest):
                                     ("state",), ("state",)])
         self.assertIn("a#1", r.state["relations_checked"])
 
+    def test_an_edited_record_is_read_again_by_a_later_step_of_the_run(self):
+        self.triaged([R2], related=("a#2", "a#3"))
+        self.gh.search["a"] = [5]
+        self.model.results["a#1"] = harness.relations_result()
+        with harness.stale_thread("relations") as left:
+            r = harness.run_round(self.gh, self.model)
+        self.assertIn(("comment~", "a#1", "triage"), r.writes)
+        self.assertEqual(left, [False])
+
     def test_nothing_to_change_writes_nothing(self):
         for items, related in (([R2, f"{t.ref('a#3')} (linked earlier)"], ("a#2", "a#3")), ((), ())):
             with self.subTest(items=items):

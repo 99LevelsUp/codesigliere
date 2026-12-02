@@ -749,6 +749,22 @@ def _lines(path):
         return f.read().splitlines()
 
 
+@contextlib.contextmanager
+def stale_thread(mode):
+    """While active, mode's apply step starts with a stale read of its issue's comments in the run's cache
+    (Run.threads), and the list it yields gets, per applied issue, whether that read is still cached afterwards."""
+    left, real = [], t.MODES[mode]
+
+    def apply(issue, r, cands, run, rec):
+        run.threads[issue["key"]] = [comment("a read from before this step's writes")]
+        try:
+            return real.apply(issue, r, cands, run, rec)
+        finally:
+            left.append(issue["key"] in run.threads)
+    with mock.patch.dict(t.MODES, {mode: real._replace(apply=apply)}):
+        yield left
+
+
 def run_round(gh, model, *args, judge=None):
     """One whole round of main() with args, against gh and model (and judge, a FakeJudge, for the pair judge's
     process), always with --config pointing at a temporary configuration of gh's projects. Records ledger lines and

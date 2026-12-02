@@ -1257,10 +1257,15 @@ def newest_record(comments, mark):
     return (found[-1]["id"], found[-1]["body"].replace("\r\n", "\n")) if found else None
 
 
+def patch_comment(issue, comment_id, body):
+    """Replaces the body of one of the issue's comments (a PATCH may be retried; a POST never is)."""
+    gh("api", "-X", "PATCH", issues_api(issue, "comments", comment_id), "-f", f"body={body}")
+
+
 def upsert_comment(issue, mark, body):
     found = find_comment(issue, mark)
     if found:
-        gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+        patch_comment(issue, found[0], body)
         return "updated"
     gh("api", "-X", "POST", issues_api(issue, issue["number"], "comments"), "-f", f"body={body}", retry=False)
     return "added"
@@ -1892,10 +1897,9 @@ def flag_in_record(pairs, run):
         save_dry(s, body)
         mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
     else:
-        gh("api", "-X", "PATCH", issues_api(s, "comments", found[0]), "-f", f"body={body}")
+        run.edit_record(s, found[0], body)
         changes.append("triage comment updated")
         clear_pending(s, run)
-        run.threads.pop(key, None)
         mark_duplicate(s, pairs[0]["original"]["key"], run, changes)
         write_ledger(dict(ts=now_iso(), stage="duplicate", repo=repo, issue=s["number"], title=s["title"],
                           status=s["status"], next_step="Reject"), changes + [next_step])
@@ -1968,8 +1972,7 @@ def observe_flags(run):
                 if run.dry:
                     save_dry(s, body)
                 else:
-                    gh("api", "-X", "PATCH", issues_api(s, "comments", found[0]), "-f", f"body={body}")
-                    run.threads.pop(key, None)
+                    run.edit_record(s, found[0], body)
                     stats_line(dict(date=now_iso(), project=str(proj(s)), issue=key, step="duplicate-outcome",
                                     pairs=[dict(original=k, duplicate=key, outcome="rejected by the owner")
                                            for k in keys]))
@@ -2153,10 +2156,9 @@ def report_in_record(issue, pairs, run):
     if run.dry:
         save_dry(issue, body)
         return changes
-    gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+    run.edit_record(issue, found[0], body)
     changes.append("triage comment updated")
     clear_pending(issue, run)
-    run.threads.pop(key, None)
     write_ledger(dict(ts=now_iso(), stage="duplicate", repo=issue["repo"], issue=issue["number"], title=issue["title"],
                       status=issue["status"], next_step=issue["next_step"]), changes)
     return changes
@@ -2283,7 +2285,7 @@ def apply_relations(issue, r, cands, run, rec):
             if run.dry:
                 save_dry(issue, section)
                 return changes
-            gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+            run.edit_record(issue, found[0], body)
             changes.append("related section updated")
             updated = True
         clear_pending(issue, run)
@@ -2325,7 +2327,7 @@ def apply_priority(issue, r, cands, run, rec):
         return [change]
     changes = []
     if body:
-        gh("api", "-X", "PATCH", issues_api(issue, "comments", found[0]), "-f", f"body={body}")
+        run.edit_record(issue, found[0], body)
         changes.append("triage comment updated")
     else:
         log(f"{issue['key']}: no triage record with a Decisions table; the Priority rows go to the ledger")
@@ -2744,6 +2746,12 @@ class Run:
             repo, _, n = key.partition("#")
             self.threads[key] = issue_comments({"repo": repo, "number": int(n)})
         return self.threads[key]
+
+    def edit_record(self, issue, comment_id, body):
+        """Writes the issue's edited triage record (patch_comment), then drops the run's read of its comments, so a
+        later duplicate check in this run reads the record as written."""
+        patch_comment(issue, comment_id, body)
+        self.threads.pop(issue["key"], None)
 
 
 def quarantined(state, key):

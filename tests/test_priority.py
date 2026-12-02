@@ -744,6 +744,15 @@ class PriorityModeRound(RoundTest):
         r = self.round()                                  # triage's own writes trigger nothing
         self.assertEqual((len(self.model.calls), r.writes), (1, [("state",), ("state",)]))
 
+    def test_an_edited_record_is_read_again_by_a_later_step_of_the_run(self):
+        self.leaf(1, Priority=None)
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P2")
+        with harness.stale_thread("priority") as left:
+            r = self.round()
+        self.assertIn(("comment~", "a#1", "triage"), r.writes)
+        self.assertEqual(left, [False])
+
     def test_a_dry_run_writes_nothing(self):
         self.leaf(1, Priority=None)
         self.checked("a#1")
