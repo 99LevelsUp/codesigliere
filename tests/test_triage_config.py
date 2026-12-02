@@ -2,27 +2,16 @@
 
 Standard library only: python3 -m unittest discover -s tests
 """
-import importlib.util
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "issue-triage.py")
-REPO_CONFIG = os.path.join(ROOT, "hermes", "triage-config.json")
+import harness
 
-spec = importlib.util.spec_from_file_location("issue_triage", SCRIPT)
-assert spec and spec.loader
-t = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(t)
-# tests never touch the live data directory (log, ledger, state, context)
-_DATA = tempfile.mkdtemp(prefix="triage-test-")
-for _name in ("HOME", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG"):
-    if hasattr(t, _name):
-        setattr(t, _name, os.path.join(_DATA, os.path.basename(getattr(t, _name))))
-setattr(t, "HOME", _DATA)
+t = harness.t
+REPO_CONFIG = os.path.join(harness.ROOT, "hermes", "triage-config.json")
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
 NEXT = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
