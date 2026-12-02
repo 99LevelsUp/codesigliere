@@ -58,7 +58,7 @@ class QueryBuilder(SafetyTest):
                 self.assertFalse(any(w.startswith("-") for w in q.split()), q)     # a leading - negates a word
 
     def test_title_terms_come_first_and_terms_are_unique(self):
-        sets = queries("Parser drops comments", "The parser drops comments in nested blocks of macro files.")
+        sets = queries("Parser drops Parser comments", "The parser drops comments in nested blocks of macro files.")
         self.assertEqual(sets[0].split()[:3], ["parser", "drops", "comments"])
         words = " ".join(sets).split()
         self.assertEqual(len(words), len(set(words)), sets)
@@ -68,8 +68,8 @@ class QueryBuilder(SafetyTest):
                          ["parser dropping comments since"])
 
     def test_code_spans_urls_and_a_leading_hyphen_give_no_terms(self):
-        self.assertEqual(queries("Parser drops comments", "See `parse_tree()` at https://example.com/path -excluded"),
-                         ["parser drops comments see excluded"])
+        self.assertEqual(queries("Parser drops comments", "See `parse_tree()` at https://example.com/path -excluded today"),
+                         ["parser drops comments", "see excluded today"])
 
     def test_a_short_title_only_issue_gives_one_set(self):
         self.assertEqual(queries("Parser drops comments"), ["parser drops comments"])
@@ -80,11 +80,29 @@ class QueryBuilder(SafetyTest):
         self.assertEqual(queries("Alpha bravo charlie delta", body),
                          ["alpha bravo charlie delta", "worda wordb wordc wordd", "worde wordf wordg wordh"])
 
-    def test_a_last_set_of_one_or_two_terms_joins_the_set_before(self):
-        self.assertEqual(queries("Alpha bravo charlie delta", "echo"), ["alpha bravo charlie delta echo"])
-        self.assertEqual(queries("Alpha bravo charlie delta", "echo foxtrot"), ["alpha bravo charlie delta echo"])
-        self.assertEqual(queries("Alpha bravo charlie delta", "echo foxtrot golf"),
-                         ["alpha bravo charlie delta", "echo foxtrot golf"])
+    def test_the_title_s_three_to_five_terms_are_the_first_set(self):
+        self.assertEqual(queries("Parser drops comments", "nested blocks macro files"),
+                         ["parser drops comments", "nested blocks macro files"])
+        self.assertEqual(queries("Alpha bravo charlie delta echo", "foxtrot golf hotel"),
+                         ["alpha bravo charlie delta echo", "foxtrot golf hotel"])
+
+    def test_a_title_of_more_than_five_terms_gives_its_first_five(self):
+        self.assertEqual(queries("Alpha bravo charlie delta echo foxtrot", "golf hotel india"),
+                         ["alpha bravo charlie delta echo", "golf hotel india"])
+
+    def test_a_title_of_fewer_than_three_terms_takes_the_body_s_first_terms(self):
+        self.assertEqual(queries("Fix crash", "parser drops comments today"), ["fix crash parser", "drops comments today"])
+
+    def test_a_last_body_set_of_one_or_two_terms_gives_its_first_term_to_the_set_before(self):
+        title = "Alpha bravo charlie delta"
+        self.assertEqual(queries(title, "echo foxtrot golf hotel india"),
+                         ["alpha bravo charlie delta", "echo foxtrot golf hotel india"])
+        self.assertEqual(queries(title, "echo foxtrot golf hotel india juliet"),
+                         ["alpha bravo charlie delta", "echo foxtrot golf hotel india"])
+        self.assertEqual(queries(title, "echo foxtrot golf"), ["alpha bravo charlie delta", "echo foxtrot golf"])
+
+    def test_one_or_two_body_terms_alone_give_no_set(self):
+        self.assertEqual(queries("Alpha bravo charlie delta", "echo foxtrot"), ["alpha bravo charlie delta"])
 
     def test_the_source_line_gives_no_terms(self):
         self.assertEqual(queries("Parser drops comments", "Source: owner, Telegram 01.12.2026"),
@@ -118,7 +136,7 @@ class Search(SafetyTest):
     def test_version_2_sends_each_term_set_to_each_repository(self):
         issue = issue_for_context(key="a#1", number=1, title=LONG_TITLE, body=LONG_BODY)
         calls, complete = self.search(issue, 2)
-        sets = ["cockpit battery gauge shows", "stale level reconnect keeps", "brick dropped connection see"]
+        sets = ["cockpit battery gauge shows stale", "keeps brick dropped connection", "see api updates redraws"]
         self.assertEqual(calls, [f"is:issue repo:o/{repo} {q}" for repo in ("a", "b") for q in sets])
         self.assertTrue(complete)
 
@@ -164,8 +182,8 @@ class RecallTool(unittest.TestCase):
         self.gh = harness.FakeGitHub(repos={"a": {}, "b": {}})
         self.gh.add_issue("a", 1, title="Cockpit battery gauge stale after reconnect",
                           body="The gauge keeps the old level when the brick reconnects over bluetooth.")
-        self.gh.add_issue("a", 2, title="Cockpit battery gauge stale level")
-        self.gh.add_issue("b", 3, title="Reconnect keeps old level gauge")
+        self.gh.add_issue("a", 2, title="Cockpit battery gauge stale reconnect level")
+        self.gh.add_issue("b", 3, title="Brick keeps old level reconnects")
         self.gh.add_issue("a", 4, title="Parser drops comments")
         self.gh.add_issue("a", 5, title="Unrelated thing")
         for repo in ("a", "b"):

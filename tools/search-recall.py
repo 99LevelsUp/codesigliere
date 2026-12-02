@@ -2,7 +2,7 @@
 """Recall of the triage script's candidate search per search version (#8, #39): does the search for an issue return
 the issues a reference list expects with it? Prints one Markdown table; issue references in it do not link.
 
-    tools/search-recall.py REFERENCE [--config PATH] [--versions 1 2]
+    python3 tools/search-recall.py REFERENCE [--config PATH] [--versions 1 2]
 
 REFERENCE has one line per searched issue: `repo#N repo#M [repo#K ...]` searches for repo#N and expects the others,
 which must be in the same project; `#` after a space or at the start of a line begins a comment. Each version's

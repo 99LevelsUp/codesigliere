@@ -97,7 +97,7 @@ SEARCH_RESULTS = 8
 # because hybrid search returns only issues that hold every word of the query
 SEARCH_VERSION = 1
 SEARCH_SETS = 3                # term-set queries per repository and issue
-SET_TERMS = 4                  # terms in one set; a last set of 1-2 terms gives its first term to the set before
+SET_TERMS = 4                  # terms in a body set; a last one of 1-2 terms gives its first term to the set before
 MAX_MENTIONS = 30
 PRIORITY_PER_RUN = 8           # issues a round evaluates in priority mode, so relations work keeps its --max slots
 OUTSIDE_TEXT_HOURS = 24        # a thread with outside authors is re-evaluated for its title or body at most this often
@@ -540,14 +540,20 @@ def search_terms(text):
 
 def search_queries(issue, version):
     """The texts the candidate search sends to each repository for issue. Version 1: the title and the body's start
-    as they are; version 2: up to SEARCH_SETS sets of SET_TERMS terms, the title's terms first, then the body's."""
+    as they are. Version 2: up to SEARCH_SETS short sets of terms. The first is the title's first 5 terms, filled up
+    to 3 from the body; the others hold the body's other terms in order, SET_TERMS each."""
     if version < 2:
         return list(dict.fromkeys(q for q in (query_text(issue["title"]), query_text(issue["body"])) if q))
-    terms = list(dict.fromkeys(search_terms(issue["title"]) + search_terms(issue["body"])))
-    sets = [terms[i:i + SET_TERMS] for i in range(0, len(terms), SET_TERMS)][:SEARCH_SETS]
-    if len(sets) > 1 and len(sets[-1]) < 3:
-        sets[-2].append(sets.pop()[0])
-    return [" ".join(s) for s in sets]
+    title = list(dict.fromkeys(search_terms(issue["title"])))
+    body = [w for w in dict.fromkeys(search_terms(issue["body"])) if w not in title]
+    fill = max(0, 3 - len(title))
+    first, body = title[:SET_TERMS + 1] + body[:fill], body[fill:]
+    sets = [body[i:i + SET_TERMS] for i in range(0, len(body), SET_TERMS)][:SEARCH_SETS - 1]
+    if sets and len(sets[-1]) < 3:
+        tail = sets.pop()
+        if sets:
+            sets[-1].append(tail[0])
+    return [" ".join(s) for s in (first, *sets) if s]
 
 
 def hybrid_search(repo, text):
