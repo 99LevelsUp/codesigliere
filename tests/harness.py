@@ -147,11 +147,15 @@ class FakeGitHub:
     """An in-memory GitHub of projects, repositories and issues. `run` stands in for the script's run(): it
     answers gh (GraphQL queries recognised by their text, mutations by name, REST calls by method and path,
     project item edits, repo clone) and git (mirror sync, canned log lines) from this state, and fails loudly
-    on anything else. Every write is appended to `writes` in order and bumps the issue's updated_at."""
+    on anything else. Every write is appended to `writes` in order and bumps the issue's updated_at; an edited
+    comment also gets its own updated stamp. What people do between rounds goes through edit_issue, add_comment
+    and edit_comment; strategy holds each repository's commits that touched STRATEGY.md (oldest first) and
+    milestones its open milestones' titles."""
 
     def __init__(self, repos=None, owner="o", number=1):
         self.projects, self.owners, self.issues = [], {}, {}
         self.labels, self.search, self.git_log = {}, {}, {}
+        self.strategy, self.milestones = {}, {}
         self.writes, self.calls, self.faults = [], [], []
         self._clock, self._comment_id = 0, 100
         if repos:
@@ -202,6 +206,36 @@ class FakeGitHub:
     def config(self):
         return {"projects": [dict(owner=p["owner"], number=p["number"], repos=p["repos"]) for p in self.projects]}
 
+    # what people do between rounds; GitHub bumps the issue's updated_at for each
+
+    def edit_issue(self, key, **changes):
+        """Change the title, body or milestone of an issue as a person would."""
+        if not set(changes) <= {"title", "body", "milestone"}:
+            raise ValueError(f"edit_issue changes only title, body and milestone, not {sorted(changes)}")
+        issue = self.issues[key]
+        issue.update(changes)
+        issue["updated_at"] = self._tick()
+
+    def add_comment(self, key, body, author=None, association="OWNER"):
+        """A new comment on an issue; author defaults to the repository owner."""
+        issue = self.issues[key]
+        issue["updated_at"] = self._add_comment(issue, body, author or self.owners[issue["repo"]], association)["updated"]
+
+    def edit_comment(self, key, body, index=-1, bump_issue=True):
+        """Edit a comment of an issue (the newest by default). bump_issue False: the issue's own updated_at stays,
+        as it might on GitHub, and only the comment's stamp moves."""
+        issue = self.issues[key]
+        c = issue["comments"][index]
+        c.update(body=body, updated=self._tick())
+        if bump_issue:
+            issue["updated_at"] = c["updated"]
+
+    def commit_strategy(self, repo):
+        """A new commit that touches STRATEGY.md in repo; returns its sha."""
+        shas = self.strategy.setdefault(repo, [])
+        shas.append(f"{len(shas) + 1:040x}")
+        return shas[-1]
+
     def fail(self, kind, detail, times=None, when=None):
         """Make calls of kind (see _route) fail as run() does, with detail as gh's error text; times None =
         always; when(cmd) narrows the calls."""
@@ -243,7 +277,8 @@ class FakeGitHub:
 
     def _add_comment(self, issue, body, author, association):
         self._comment_id += 1
-        c = dict(id=self._comment_id, author=author, association=association, body=body, created=self._tick())
+        stamp = self._tick()
+        c = dict(id=self._comment_id, author=author, association=association, body=body, created=stamp, updated=stamp)
         issue["comments"].append(c)
         return c
 
@@ -361,14 +396,18 @@ class FakeGitHub:
         start = int(v.get("after", 0))
         page = issues[start:start + 100]
         nodes = [{"number": i["number"], "title": i["title"], "state": i["state"], "stateReason": i["reason"],
-                  "authorAssociation": i["association"], "timelineItems": {"totalCount": i["reopened"]},
+                  "authorAssociation": i["association"], "updatedAt": i["updated_at"],
+                  "milestone": {"title": i["milestone"]} if i["milestone"] else None,
+                  "comments": {"nodes": [{"updatedAt": c["updated"]} for c in i["comments"][-30:]]},
+                  "timelineItems": {"totalCount": i["reopened"]},
                   "subIssues": {"totalCount": len(i["subs"]), "nodes": [
                       {"number": self.issues[s]["number"], "repository": self._repo_nwo(self.issues[s]["repo"])}
                       for s in i["subs"]]},
                   "projectItems": self._project_items(i)} for i in page]
         more = start + 100 < len(issues)
-        return {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100)},
-                                          "nodes": nodes}}}
+        return {"repository": {
+            "milestones": {"nodes": [{"title": m} for m in self.milestones.get(v["repo"], [])]},
+            "issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100)}, "nodes": nodes}}}
 
     def _find(self, v):
         self._repo_issues(v["owner"], v["repo"])
@@ -391,7 +430,8 @@ class FakeGitHub:
         related = sorted(i["related"])
         return {"repository": {"issue": {
             "id": i["id"], "number": i["number"], "title": i["title"], "body": i["body"], "state": i["state"],
-            "stateReason": i["reason"], "closedAt": i["closed_at"], "authorAssociation": i["association"],
+            "stateReason": i["reason"], "closedAt": i["closed_at"], "updatedAt": i["updated_at"],
+            "authorAssociation": i["association"],
             "author": {"login": i["author"]}, "issueType": {"name": i["type"]} if i["type"] else None,
             "milestone": {"title": i["milestone"]} if i["milestone"] else None,
             "labels": {"nodes": [{"name": n} for n in i["labels"]]},
@@ -404,7 +444,7 @@ class FakeGitHub:
                 for k in related]},
             "comments": {"totalCount": len(i["comments"]), "nodes": [
                 {"author": {"login": c["author"]}, "authorAssociation": c["association"], "createdAt": c["created"],
-                 "body": c["body"]} for c in comments]},
+                 "updatedAt": c["updated"], "body": c["body"]} for c in comments]},
             "projectItems": self._project_items(i)}}}
 
     def _brief(self, v):
@@ -491,6 +531,10 @@ class FakeGitHub:
         if path == "search/issues" and route == ("GET", False, None) and fields.get("search_type") == "hybrid" \
                 and set(fields) == {"q", "search_type", "per_page"}:
             return "search", lambda: self._search(cmd, fields)
+        if m and rest == "commits" and route == ("GET", False, None) and len(params) == 2 \
+                and fields == {"path": "STRATEGY.md", "per_page": "1"}:
+            return "commits", lambda: json.dumps(
+                [{"sha": s} for s in self.strategy.get(self._repo_of(owner, repo, cmd), [])[-1:]])
         if m and re.fullmatch(r"issues/\d+/comments", rest):
             n = int(rest.split("/")[1])
             if route == ("GET", True, COMMENTS_JQ) and not params:
@@ -551,6 +595,7 @@ class FakeGitHub:
                 if c["id"] == cid and issue["repo"] == repo:
                     c["body"] = body
                     self._write(issue, "comment~", mark_kind(body))
+                    c["updated"] = issue["updated_at"]
                     return json.dumps({"id": cid})
         raise self._failure(cmd, "HTTP 404: Not Found")
 

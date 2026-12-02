@@ -1,7 +1,9 @@
 """Tests of Priority in the triage script: a required field of every configured project, read with the other
 fields as its level (P1-P4), derived for umbrellas from their open sub-issues without a model, and set by full
 triage: filled when empty, changed only for a re-evaluation trigger that fired, capped for an outside thread that
-waits for the owner, never set on Reject.
+waits for the owner, never set on Reject. Change detection fires the triggers: a project's STRATEGY.md or open
+milestones, an issue's text, milestone, newest step record or the owner's newest words; first sight is only a
+baseline, and triage's own writes never trigger.
 
 Standard library only: python3 -m unittest discover -s tests
 """
@@ -171,7 +173,8 @@ class UmbrellaRound(RoundTest):
         r = harness.run_round(self.gh, self.model, "--max", "0")
         self.assertEqual(r.writes, [("state",), ("state",)])
         self.assertEqual(r.report, "")
-        self.assertNotIn("graphql:ISSUE_Q_LEAN", [kind for kind, _ in self.gh.calls])   # not even loaded
+        self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "graphql:ISSUE_Q_LEAN" and "n=1" in cmd],
+                         [])                                       # the umbrella is not even loaded
 
     def test_a_kept_value_is_not_rewritten_with_other_changes(self):
         self.umbrella({"Estimate": 60, "Priority": "P2 next", "Next step": "Ideate"}, ("P2 next", {}), ("P3 later", {}))
@@ -413,6 +416,238 @@ class FullTriagePriority(RoundTest):
         harness.run_round(self.gh, self.model)
         head = self.model.calls[0]["context"]["a-1.md"].split(FENCE)[0]
         self.assertIn("\nPriority: none; re-evaluation triggers that fired: none\n", head)
+
+
+# change detection: what a re-evaluation trigger watches, and when it fires
+
+def said(body, author="o", association="OWNER"):
+    """A comment as load_issue returns it; the default author is the project owner."""
+    return {"author": {"login": author}, "authorAssociation": association, "body": body}
+
+
+BRAINSTORM = t.MARK_PREFIX + "brainstorm -->\n## Brainstorm paused (01.12.2026, Codesigliere)"
+DECISION = t.MARK_PREFIX + "decide -->\n## Decision"
+
+
+class Fingerprint(unittest.TestCase):
+    """The parts of an issue a trigger watches: its text, its milestone, its newest step record and the owner's
+    newest words. Triage's own comments are no part of it, so its writes never trigger."""
+
+    def setUp(self):
+        harness.reset()
+        t.use_projects([t.Project("o", 1, {"a": {}})])
+        self.addCleanup(harness.reset)
+
+    def of(self, *comments, **kw):
+        issue = dict(key="a#1", repo="a", title="Parser drops comments", body="The parser drops comments.",
+                     milestone=None, comments=list(comments))
+        issue.update(kw)
+        return t.fingerprint(issue)
+
+    def test_the_parts_have_the_trigger_ids(self):
+        self.assertEqual(set(self.of()), {"title-body", "issue-milestone", "step-record", "owner-comment"})
+        self.assertNotEqual(self.of(title="Parser keeps comments"), self.of())
+        self.assertNotEqual(self.of(body="Urgent."), self.of())
+        self.assertNotEqual(self.of(milestone="v1"), self.of())
+
+    def test_triage_s_own_comments_are_left_out(self):
+        marking = t.DUPLICATE_MARKING.format(number=3)
+        base = self.of(said("Please keep the comments."), said(BRAINSTORM))
+        for body in (t.TRIAGE_MARK + "\n## Triage", t.CLOSED_MARK + "\n## Closing record",
+                     t.ESTIMATES_MARK + "\n## Estimate history", marking, t.MARK_PREFIX + "duplicate -->\n" + marking):
+            with self.subTest(body=body):
+                self.assertEqual(self.of(said("Please keep the comments."), said(BRAINSTORM), said(body)), base)
+
+    def test_the_duplicate_marking_is_matched_with_or_without_a_marker(self):
+        marking = t.DUPLICATE_MARKING.format(number=12)
+        self.assertEqual(marking, "Duplicate of #12")
+        for body in (marking, marking + "\n", t.MARK_PREFIX + "duplicate -->\n" + marking):
+            self.assertTrue(t.is_duplicate_marking(body), body)
+        for body in ("Duplicate of #12? No, this one is urgent.", "Not a duplicate of #12", BRAINSTORM):
+            self.assertFalse(t.is_duplicate_marking(body), body)
+
+    def test_the_owner_s_words_are_his_login_without_a_marker(self):
+        none = self.of()["owner-comment"]
+        self.assertNotEqual(self.of(said("This is urgent."))["owner-comment"], none)
+        for other in (said("This is urgent.", "helper", "COLLABORATOR"), said("This is urgent.", "stranger", "NONE"),
+                      said(t.MARK_PREFIX + "relayed -->\nThe owner says it is urgent.")):
+            with self.subTest(author=other["author"]["login"], body=other["body"]):
+                self.assertEqual(self.of(other)["owner-comment"], none)
+
+    def test_the_newest_step_record(self):
+        both = self.of(said(BRAINSTORM), said(DECISION))
+        self.assertNotEqual(both["step-record"], self.of(said(BRAINSTORM))["step-record"])
+        self.assertNotEqual(self.of(said(BRAINSTORM), said(DECISION + " (edited)")), both)
+        self.assertEqual(self.of(said(BRAINSTORM + " (edited)"), said(DECISION)), both)      # not the newest
+        self.assertEqual(self.of(said(BRAINSTORM), said(DECISION), said(BRAINSTORM, "stranger", "NONE")), both)
+        self.assertNotEqual(self.of(said(DECISION), said(BRAINSTORM, "helper", "COLLABORATOR")), both)
+
+
+TRIAGED = {"Status": "Backlog", "Estimate": 60, "Next step": "Brainstorm", "Priority": "P3 later"}
+
+
+class DetectionRound(RoundTest):
+    """Change detection over whole rounds; --max 0 keeps the model out. Project o/1 holds a#1 and a#3, project
+    o/2 holds b#1, all triaged with a Priority; a#2 is closed."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.add_project("o", 2, {"b": {"product": "Q"}})
+        for repo, n in (("a", 1), ("a", 3), ("b", 1)):
+            self.triaged(repo, n)
+
+    def triaged(self, repo, n, **kw):
+        project = self.gh.projects[0 if repo == "a" else 1]
+        self.gh.add_issue(repo, n, title=f"Parser part {n}", body="Parser work.", type="Task", project=project,
+                          fields=dict(TRIAGED, Product="P" if repo == "a" else "Q"), **kw)
+
+    def round(self, *args):
+        return harness.run_round(self.gh, self.model, "--max", "0", *args)
+
+    def due(self, r):
+        return {k: set(e["due"]) for k, e in r.state["priority"]["issues"].items() if e.get("due")}
+
+    def lean_loads(self):
+        return sum(1 for kind, _ in self.gh.calls if kind == "graphql:ISSUE_Q_LEAN")
+
+    def test_change_detection_reads_what_it_needs(self):
+        # the fake answers every field whatever the query asks, so the queries are checked here
+        self.assertIn("milestones(states:[OPEN],first:100){nodes{title}}", t.LIST_Q)
+        self.assertRegex(t.LIST_Q, r"nodes\{number [^{]*\bupdatedAt milestone\{title\}\s+comments\(last:30\)"
+                                   r"\{nodes\{updatedAt\}\}")
+        for query in (t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
+            self.assertRegex(query, r"closedAt updatedAt ")
+            self.assertIn("comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt "
+                          "body}}", query)
+
+    def test_first_sight_is_a_baseline(self):
+        self.gh.commit_strategy("a")
+        self.gh.milestones["b"] = ["v1"]
+        r = self.round()
+        self.assertEqual(set(r.state["priority"]["issues"]), {"a#1", "a#3", "b#1"})
+        self.assertEqual(self.due(r), {})
+        self.assertEqual(r.writes, [("state",), ("state",)])
+        before = self.lean_loads()
+        r = self.round()
+        self.assertEqual((self.lean_loads(), self.due(r)), (before, {}))     # nothing changed: nothing loaded
+
+    def test_a_strategy_commit_makes_every_open_leaf_of_its_project_due(self):
+        self.gh.add_issue("a", 4, title="Parser docs", body="Docs.")          # untriaged: due too
+        self.round()
+        self.gh.commit_strategy("a")                     # the repository's first STRATEGY.md
+        r = self.round()
+        due = {"strategy-file"}
+        self.assertEqual(self.due(r), {"a#1": due, "a#3": due, "a#4": due})
+        self.gh.commit_strategy("b")
+        self.assertEqual(self.due(self.round()), {"a#1": due, "a#3": due, "a#4": due, "b#1": due})
+
+    def test_a_changed_milestone_set_makes_every_open_leaf_of_its_project_due(self):
+        self.gh.milestones["b"] = ["v1"]
+        self.round()
+        self.gh.milestones["b"] = ["v1", "v2"]
+        self.assertEqual(self.due(self.round()), {"b#1": {"project-milestones"}})
+
+    def test_an_issue_s_own_change_makes_only_it_due(self):
+        changes = {"title-body": lambda: self.gh.edit_issue("a#1", body="Parser work. Urgent now."),
+                   "issue-milestone": lambda: self.gh.edit_issue("a#1", milestone="v1"),
+                   "step-record": lambda: self.gh.add_comment("a#1", BRAINSTORM),
+                   "owner-comment": lambda: self.gh.add_comment("a#1", "This is urgent now.")}
+        for trigger, change in changes.items():
+            with self.subTest(trigger=trigger):
+                self.setUp()
+                self.round()
+                change()
+                self.assertEqual(self.due(self.round()), {"a#1": {trigger}})
+
+    def test_an_edited_comment_fires_when_the_issue_keeps_its_stamp(self):
+        self.gh.add_comment("a#1", BRAINSTORM)
+        self.round()
+        self.gh.edit_comment("a#1", BRAINSTORM.replace("paused", "done"), bump_issue=False)
+        self.assertEqual(self.due(self.round()), {"a#1": {"step-record"}})
+
+    def test_comments_of_others_never_trigger(self):
+        self.round()
+        self.gh.add_comment("a#1", "Please do this first!", author="stranger", association="NONE")
+        self.gh.add_comment("a#3", "Urgent for us.", author="helper", association="COLLABORATOR")
+        self.assertEqual(self.due(self.round()), {})
+
+    def test_triage_s_own_writes_never_trigger(self):
+        self.gh.add_issue("a", 5, title="Parser drops comments", body="The parser drops comments.")
+        self.model.results["a#5"] = R()
+        harness.run_round(self.gh, self.model)            # full triage: fields, record, estimate history
+        self.assertIsNotNone(self.gh.comment("a#5", t.TRIAGE_MARK))
+        self.gh.add_comment("a#5", t.DUPLICATE_MARKING.format(number=1))     # the marking, under the owner's account
+        before = self.lean_loads()
+        r = self.round()
+        self.assertGreater(self.lean_loads(), before)    # its stamp moved, so it was looked at
+        self.assertEqual(self.due(r), {})
+
+    def test_a_failed_lookup_neither_fires_nor_moves_the_baseline(self):
+        self.round()
+        self.gh.edit_issue("a#1", body="Parser work. Urgent now.")
+        self.gh.commit_strategy("b")
+        self.gh.fail("graphql:ISSUE_Q_LEAN", GRAPHQL_ERROR, times=1, when=lambda cmd: "repo=a" in cmd and "n=1" in cmd)
+        self.gh.fail("commits", "HTTP 404: Not Found", times=1, when=lambda cmd: "repos/o/b/commits" in cmd)
+        self.assertEqual(self.due(self.round()), {})
+        self.assertEqual(self.due(self.round()), {"a#1": {"title-body"}, "b#1": {"strategy-file"}})
+
+    def test_only_skips_detection(self):
+        self.round()
+        self.gh.commit_strategy("a")
+        self.model.results["b#1"] = R()
+        start = len(self.gh.calls)
+        r = harness.run_round(self.gh, self.model, "--only", "b#1")
+        self.assertNotIn("commits", [kind for kind, _ in self.gh.calls[start:]])
+        self.assertEqual(self.due(r), {})
+        self.assertEqual(set(self.due(self.round())), {"a#1", "a#3"})       # the next round sees the commit
+
+    def test_a_full_triage_takes_the_due_triggers_and_clears_them(self):
+        self.gh.add_issue("a", 5, title="Parser drops comments", body="The parser drops comments.",
+                          fields={"Status": "Backlog", "Product": "P", "Priority": "P3 later"})
+        self.round()
+        self.gh.commit_strategy("a")
+        self.model.results["a#5"] = evaluated(priority="P1", trigger="strategy-file")
+        r = harness.run_round(self.gh, self.model)
+        head = self.model.calls[0]["context"]["a-5.md"].split(FENCE)[0]
+        self.assertIn("triggers that fired:\n- strategy-file: a commit changed STRATEGY.md in a\n", head)
+        self.assertEqual(self.gh.fields("a#5")["Priority"], "P1 now")
+        self.assertNotIn("a#5", self.due(r))
+        self.assertIn("print", r.state["priority"]["issues"]["a#5"])
+        self.assertEqual(self.due(self.round()), {"a#1": {"strategy-file"}, "a#3": {"strategy-file"}})
+
+    def test_an_owner_comment_during_the_model_run_is_due_next_round(self):
+        self.gh.add_issue("a", 5, title="Parser drops comments", body="The parser drops comments.")
+        self.model.results["a#5"] = R()
+
+        def model(*args):
+            self.gh.add_comment("a#5", "This is urgent now.")       # the owner writes while the model runs
+            return self.model(*args)
+        harness.run_round(self.gh, model)
+        self.assertEqual(self.gh.fields("a#5")["Next step"], "Brainstorm")
+        self.assertEqual(self.due(self.round()), {"a#5": {"owner-comment"}})
+
+
+GRAPHQL_ERROR = "GraphQL: Something went wrong while executing your query."
+
+
+class BaselineRound(RoundTest):
+    """First sight loads are spread: at most 20 a round, never a trigger, also after a lost state.json."""
+
+    def test_new_issues_get_twenty_baselines_a_round(self):
+        for n in range(10, 60):
+            self.gh.add_issue("a", n, title=f"Parser part {n}", body="Parser work.", type="Task",
+                              fields=dict(TRIAGED, Product="P"))
+
+        def round_():
+            r = harness.run_round(self.gh, self.model, "--max", "0")
+            entries = r.state["priority"]["issues"]
+            self.assertEqual([k for k, e in entries.items() if e.get("due")], [])
+            return sum(1 for e in entries.values() if "print" in e)
+        self.assertEqual([round_() for _ in range(4)], [20, 40, 50, 50])
+        os.unlink(t.STATE)                                # a lost state.json
+        self.gh.commit_strategy("a")
+        self.assertEqual([round_() for _ in range(3)], [20, 40, 50])
+        self.assertEqual(self.model.calls, [])
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ triaged; an issue with any outside author in its thread is analysed alone.
 Hermes cron runs it as a no-agent job: stdout is delivered to the owner verbatim, so the script
 prints only what changed, issues it gave up on, and outages lasting about an hour.
 """
-import argparse, fcntl, json, os, re, shutil, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, time
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -89,6 +89,8 @@ DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outsi
 SEARCH_INTERVAL_S = 6.5        # GitHub semantic/hybrid search: 10 requests per minute
 SEARCH_RESULTS = 8
 MAX_MENTIONS = 30
+BASELINES_PER_RUN = 20         # first fingerprints of issues a round loads: a deploy or a lost state spreads over rounds
+STAMP_COMMENTS = 30            # comments whose updatedAt counts in an issue's stamp: an edit may not move the issue's
 
 MARK_PREFIX = "<!-- roadmap-issue-flow:"
 TRIAGE_MARK = MARK_PREFIX + "triage -->"
@@ -96,6 +98,18 @@ CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
+# GitHub's duplicate marking: a comment that reads "Duplicate of #N" marks its issue as a duplicate of #N in the same
+# repository. Triage builds it from DUPLICATE_MARKING, with or without a marker line before it; it is triage's own
+# write, so it is never a step record or the owner's words.
+DUPLICATE_MARKING = "Duplicate of #{number}"
+DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #\d+" % re.escape(MARK_PREFIX), re.I)
+# Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
+# of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
+# owner's newest words. The ids reach the model's context, which states them before the untrusted text.
+ISSUE_TRIGGERS = {"title-body": "the issue's title or body changed",
+                  "issue-milestone": "the issue's milestone changed",
+                  "step-record": "a step record of the flow was added or changed",
+                  "owner-comment": "the owner added or changed a comment"}
 
 HOME = os.path.expanduser("~/.hermes/data/issue-triage")
 CONFIG = os.path.join(HOME, "config.json")
@@ -346,21 +360,24 @@ FIELDS = """est:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumbe
     product:fieldValueByName(name:"Product"){... on ProjectV2ItemFieldSingleSelectValue{name}}"""
 
 LIST_Q = """query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){
+ milestones(states:[OPEN],first:100){nodes{title}}
  issues(states:[OPEN,CLOSED],first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
   pageInfo{hasNextPage endCursor}
-  nodes{number title state stateReason authorAssociation
+  nodes{number title state stateReason authorAssociation updatedAt milestone{title}
+   comments(last:%d){nodes{updatedAt}}
    timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
    subIssues(first:100){totalCount nodes{number repository{nameWithOwner}}}
-   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % FIELDS
+   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % (STAMP_COMMENTS, FIELDS)
 
 ISSUE_Q = """query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){issue(number:$n){
- id number title body state stateReason closedAt authorAssociation author{login} issueType{name} milestone{title}
+ id number title body state stateReason closedAt updatedAt authorAssociation author{login} issueType{name}
+ milestone{title}
  labels(first:50){nodes{name}}
  timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
  parent{number title repository{nameWithOwner} %%s}
  subIssues(first:100){totalCount nodes{number title state repository{nameWithOwner}}}
  relatesTo(first:100){totalCount nodes{number repository{nameWithOwner}}}
- comments(last:100){totalCount nodes{author{login} authorAssociation createdAt body}}
+ comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt body}}
  projectItems(first:20){nodes{id project{id} %s}}}}}""" % FIELDS
 ISSUE_Q_FULL = ISSUE_Q % ("subIssues(first:100){nodes{id number title state body authorAssociation "
                           "repository{nameWithOwner}}}")
@@ -395,14 +412,21 @@ def wanted_mode(s, state):
     return "relations" if s["key"] not in state["relations_checked"] else None
 
 
+def stamp(n):
+    """When GitHub last changed an issue node: its own updatedAt or that of one of its last comments, since an edited
+    comment may leave the issue's updatedAt as it was."""
+    return max([n["updatedAt"], *(c["updatedAt"] for c in n["comments"]["nodes"][-STAMP_COMMENTS:])])
+
+
 def list_index():
-    """Summaries of all issues of the configured repositories, by key."""
-    index = {}
+    """(summaries of all issues of the configured repositories by key, open milestone titles by repository)."""
+    index, milestones = {}, {}
     for repo, project in REPO_PROJECT.items():
         after = None
         while True:
-            d = gql(LIST_Q, owner=project.owner, repo=repo,
-                    **({"after": after} if after else {}))["repository"]["issues"]
+            d = gql(LIST_Q, owner=project.owner, repo=repo, **({"after": after} if after else {}))["repository"]
+            milestones.setdefault(repo, sorted(m["title"] for m in d["milestones"]["nodes"]))
+            d = d["issues"]
             for n in d["nodes"]:
                 key = issue_key(repo, n["number"])
                 index[key] = dict(key=key, repo=repo, number=n["number"], title=n["title"],
@@ -410,12 +434,13 @@ def list_index():
                                   author_trusted=n["authorAssociation"] in TRUSTED_AUTHORS,
                                   reopened=n["timelineItems"]["totalCount"] > 0,
                                   subs=[k for k in map(node_key, n["subIssues"]["nodes"]) if k],
-                                  subs_total=n["subIssues"]["totalCount"],
+                                  subs_total=n["subIssues"]["totalCount"], seen=stamp(n),
+                                  milestone=(n["milestone"] or {}).get("title"),
                                   **project_fields(n["projectItems"]["nodes"], project))
             if not d["pageInfo"]["hasNextPage"]:
                 break
             after = d["pageInfo"]["endCursor"]
-    return index
+    return index, milestones
 
 
 def load_issue(repo, number, lean=False):
@@ -431,7 +456,7 @@ def load_issue(repo, number, lean=False):
                 closed_at=n["closedAt"], author=login(n["author"]), author_trusted=author_trusted,
                 trusted=trusted, reopened=n["timelineItems"]["totalCount"] > 0,
                 type=(n["issueType"] or {}).get("name"), milestone=(n["milestone"] or {}).get("title"),
-                labels=[l["name"] for l in n["labels"]["nodes"]], parent=n["parent"],
+                labels=[l["name"] for l in n["labels"]["nodes"]], parent=n["parent"], seen=stamp(n),
                 subs=n["subIssues"]["nodes"], subs_total=n["subIssues"]["totalCount"], comments=comments,
                 related={k for k in map(node_key, n["relatesTo"]["nodes"]) if k},
                 related_complete=n["relatesTo"]["totalCount"] <= len(n["relatesTo"]["nodes"]),
@@ -1397,7 +1422,154 @@ def run_umbrellas(index, dry, report, notices, state):
             count_fail(state, key, e, notices)
 
 
+# Priority re-evaluation: change detection
+
+def is_duplicate_marking(body):
+    """Whether a comment is GitHub's duplicate marking as triage posts it, with or without a marker line."""
+    return bool(DUPLICATE_MARKING_RE.fullmatch((body or "").strip()))
+
+
+def digest(text):
+    return None if text is None else hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def fingerprint(issue):
+    """What the issue-level triggers watch, by trigger id: the title and body, the milestone, the newest step record
+    (a marker comment by the owner or a collaborator) and the newest comment of the project's owner without a marker.
+    Triage's own comments (record, closing record, estimate history, duplicate marking) are left out, so its writes
+    never trigger."""
+    step = words = None
+    for c in issue["comments"]:
+        body = c["body"]
+        if c["authorAssociation"] not in TRUSTED_AUTHORS or is_duplicate_marking(body):
+            continue
+        if body.startswith(MARK_PREFIX):
+            if not body.startswith((TRIAGE_MARK, CLOSED_MARK, ESTIMATES_MARK)):
+                step = body
+        elif login(c["author"]) == proj(issue).owner:
+            words = body
+    return {"title-body": digest(f"{issue['title']}\n{issue['body']}"), "issue-milestone": issue["milestone"],
+            "step-record": digest(step), "owner-comment": digest(words)}
+
+
+def watch(state, key):
+    """The issue's entry in the Priority state: seen (its stamp) and print (its fingerprint) once it has a baseline,
+    outside (its thread had outside authors), due (the triggers that fired, by id)."""
+    return state["priority"]["issues"].setdefault(key, {"due": {}})
+
+
+def remember(state, issue, evaluated=False):
+    """Stores the stamp and the fingerprint of the issue as loaded; for an evaluation that is the load the model
+    saw, and its due triggers are cleared."""
+    entry = watch(state, issue["key"])
+    entry.update(seen=issue["seen"], print=fingerprint(issue), outside=not issue["trusted"])
+    if evaluated:
+        entry["due"] = {}
+
+
+def fire(state, keys, trigger, what):
+    for key in keys:
+        watch(state, key)["due"][trigger] = what
+
+
+def strategy_commit(repo):
+    """The newest commit on repo's default branch that touched its STRATEGY.md, or "" while none has."""
+    out = gh("api", "-X", "GET", f"repos/{proj(repo).owner}/{repo}/commits", "-f", "path=STRATEGY.md",
+             "-f", "per_page=1")
+    try:
+        commits = json.loads(out)
+        sha = commits[0]["sha"] if commits else ""
+    except (ValueError, LookupError, TypeError):
+        sha = None
+    if not isinstance(sha, str):
+        raise RuntimeError(f"unreadable answer about the STRATEGY.md commits of {repo}")
+    return sha
+
+
+def detect_changes(run, milestones):
+    """Fires this round's Priority re-evaluation triggers into the state. A new commit touching STRATEGY.md or a
+    changed set of open milestones in a repository makes every open leaf of its project due; an issue whose stamp or
+    milestone moved is loaded lean, and each changed part of its fingerprint makes it due. First sight is only a
+    baseline, and a failed lookup changes nothing."""
+    known = run.state["priority"]
+    for repo, project in REPO_PROJECT.items():
+        leaves = [k for k, s in run.index.items() if s["open"] and not s["subs_total"] and proj(s["repo"]) is project]
+        try:
+            sha = strategy_commit(repo)
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{repo}: looking up the STRATEGY.md commits failed: {e}")
+        else:
+            if known["strategy"].setdefault(repo, sha) != sha:
+                fire(run.state, leaves, "strategy-file", f"a commit changed STRATEGY.md in {repo}")
+                known["strategy"][repo] = sha
+        if known["milestones"].setdefault(repo, milestones[repo]) != milestones[repo]:
+            fire(run.state, leaves, "project-milestones", f"the open milestones of {repo} changed")
+            known["milestones"][repo] = milestones[repo]
+    for key, s in run.index.items():
+        entry = known["issues"].get(key, {})
+        if not (s["open"] and not s["subs_total"] and "print" in entry) or (
+                entry["seen"] == s["seen"] and entry["print"]["issue-milestone"] == s["milestone"]):
+            continue
+        if time.time() > DEADLINE - MODEL_TIMEOUT_S:
+            break
+        try:
+            issue = load_issue(s["repo"], s["number"], lean=True)
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: loading it for change detection failed: {e}")
+            continue
+        before = entry["print"]
+        remember(run.state, issue)
+        changed = {t: what for t, what in ISSUE_TRIGGERS.items() if entry["print"][t] != before[t]}
+        entry["due"].update(changed)
+        if changed:
+            log(f"{key}: Priority re-evaluation due: {', '.join(changed)}")
+
+
+def take_baselines(run):
+    """First fingerprints, never a trigger, for open triaged leaves without one: lean loads, at most
+    BASELINES_PER_RUN a round and within the run budget, so a deploy or a lost state.json spreads over rounds."""
+    issues = run.state["priority"]["issues"]
+    new = [s for k, s in run.index.items()
+           if s["open"] and wanted_mode(s, run.state) in (None, "relations") and "print" not in issues.get(k, {})]
+    for s in new[:BASELINES_PER_RUN]:
+        if time.time() > DEADLINE - MODEL_TIMEOUT_S:
+            break
+        try:
+            remember(run.state, load_issue(s["repo"], s["number"], lean=True))
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{s['key']}: loading it for its first fingerprint failed: {e}")
+
+
 # state
+
+def _items(x):
+    return x.items() if isinstance(x, dict) else ()
+
+
+def _texts(x):
+    return isinstance(x, dict) and all(isinstance(v, str) for v in x.values())
+
+
+def priority_state(p):
+    """The Priority part of state.json with every unreadable piece dropped: STRATEGY.md commits ("" = none yet) and
+    open milestone titles by repository, and the issues' entries (watch)."""
+    def entry_ok(e):
+        printed = e.get("print") if isinstance(e, dict) else None
+        return (isinstance(e, dict) and _texts(e.get("due")) and ("print" not in e or (
+            isinstance(printed, dict) and set(printed) == set(ISSUE_TRIGGERS)
+            and all(v is None or isinstance(v, str) for v in printed.values())
+            and isinstance(e.get("seen"), str) and isinstance(e.get("outside"), bool))))
+    p = p if isinstance(p, dict) else {}
+    return {"strategy": {k: v for k, v in _items(p.get("strategy")) if isinstance(v, str)},
+            "milestones": {k: v for k, v in _items(p.get("milestones"))
+                           if isinstance(v, list) and all(isinstance(x, str) for x in v)},
+            "issues": {k: v for k, v in _items(p.get("issues")) if entry_ok(v)}}
 
 def load_state():
     try:
@@ -1416,10 +1588,9 @@ def load_state():
         state["config_noticed"] = {}
     if not isinstance(state.get("spend"), dict):
         state["spend"] = {}
-    pending = state.get("pending_reasons")
-    state["pending_reasons"] = {k: v for k, v in (pending.items() if isinstance(pending, dict) else ())
-                                if isinstance(v, dict) and all(isinstance(x, str) and "\n" not in x
-                                                               for x in v.values())}
+    state["pending_reasons"] = {k: v for k, v in _items(state.get("pending_reasons"))
+                                if _texts(v) and all("\n" not in x for x in v.values())}
+    state["priority"] = priority_state(state.get("priority"))
     return state
 
 
@@ -1596,10 +1767,13 @@ def main():
     work, merge_only = [], []
     try:
         configure(args.config, state, notices)
-        index = run.index = list_index()
+        index, milestones = list_index()
+        run.index = index
         if not args.only:
             run_umbrellas(index, args.dry_run, report, notices, state)
             persist()
+            detect_changes(run, milestones)
+        run.triggers.update((k, dict(e["due"])) for k, e in state["priority"]["issues"].items() if e["due"])
         if args.only:
             keys = []
             for x in args.only:
@@ -1658,6 +1832,8 @@ def main():
                     state["relations_checked"][key] = now_iso()
                 continue
             work.append(dict(issue=issue, mode=mode, cands=cands, complete=complete))
+        if not args.only:
+            take_baselines(run)
     except ConfigError:
         return finish()            # configure() has noticed it
     except RuntimeError as e:
@@ -1704,6 +1880,8 @@ def main():
             state["fails"].pop(key, None)
             if w["complete"] and not args.dry_run:
                 state["relations_checked"][key] = now_iso()
+            if mode == "full" and not args.dry_run:
+                remember(state, issue, evaluated=True)      # the issue as the model saw it
             if changes:
                 report.append(f"{key} [{mode}] {plain(fresh['title'])}: {'; '.join(changes)}")
         persist()
