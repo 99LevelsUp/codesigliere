@@ -24,11 +24,14 @@ Layout the owner approved after several rounds on his phone:
 
 <blockquote expandable><b>1️⃣ Option title</b>
 One sentence: what it means in practice.
-🟢 2 · 🔴 1                      (add "· doporučuji" on the recommended one)
 🟢 pro ...
 🔴 con ...</blockquote>
-<blockquote expandable><b>2️⃣ ...</b> ⭐ ... ⭐ Doporučuji: <why>.</blockquote>
+<blockquote expandable><b>2️⃣ ...</b> ...</blockquote>
 ```
+The recommendation is marked ONLY by ⭐ on its button: no ⭐, no pros/cons
+count line ("🟢 2 · 🔴 1") and no "Doporučuji: ..." paragraph inside the
+blocks (owner: redundant with the button star, and the reason only repeats the
+green points).
 Buttons (inline keyboard): row 1 one per option `1️⃣ <short>`, `2️⃣ ⭐ <short>`;
 row 2 `❔ Vysvětli víc`, `⏸ Později`. No "own answer" button and no closing line
 like "tap an option or write...": free text is always accepted.
@@ -51,15 +54,43 @@ localised like the rest of the message.
   nobody reads". Fuller context only on the FIRST question of an issue, and
   still short.
 - A collapsed expandable blockquote always shows its first ~3 lines (client
-  behaviour, not configurable), so lines 1-3 must stand alone: title, one-line
-  gist, the 🟢/🔴 count. Details go below line 3.
+  behaviour, not configurable), so the first lines must stand alone: title and
+  one-line gist. Pros and cons follow below.
 - Text cannot sit between buttons (the keyboard hangs under the whole message,
   labels are one truncated line), and one message per option was rejected:
   keep ONE message per question.
 - Option labels: keycap digits 1️⃣ 2️⃣ 3️⃣ (owner's pick over circled digits;
   letter emoji exist only for A and B, regional-indicator letters merge into
   flags).
-- After a press: edit the message to show the choice, remove the buttons.
+- One living message per series: after an answer is recorded, EDIT the same
+  message into the next question (the owner does not need to see his past
+  choice; a new message under an edited one goes unnoticed). After the last
+  answer edit it once into `✅ <b>#N Tazatel · N/N</b>` + "Všechny otázky jsou
+  zodpovězené. Díky." without buttons, and never touch it again; a later
+  series (e.g. questions raised by the document review) starts with a NEW
+  message, which also notifies (edits do not). If the owner says the next
+  question did not arrive although the edit returned ok, delete the living
+  message and send the question as a new one (it becomes the living message);
+  the edit may simply not have been noticed or redrawn. Sending every next
+  question as a new message (deleting the previous one) was proposed and the
+  owner deferred it: keep editing until production use shows it is needed.
+- Producing a question: the wording model (sonnet medium, no tools) gets the
+  step comment with the `## Decision` (or `Open questions`) section, fetched
+  fresh from the issue (never from a local file: GitHub is the source the
+  real questioner reads), and returns JSON only (title, context,
+  options[letter, short, title, gist, pros, cons, recommended]); the script
+  escapes it and renders the template. Never let the model emit HTML. The
+  context avoids internal ids (R12, OQ3, file:line); it says the thing in
+  plain words.
+- Option order: the wording model reorders options (it tends to put the
+  recommended one first), so button numbers stop matching the document's
+  (a)/(b)/(c). Require the document's letter per option, have the script sort
+  by it and map buttons by letter; record answers by the document's letter
+  ("button 2 = option (a)"), never by the position he tapped.
+- Recording answers: one relayed comment per series on the issue, PATCHed as
+  each answer arrives (one line per question: the option's meaning plus his
+  words when he added any). A button press is invisible until the plugin
+  exists, so when testing by hand the owner tells the session what he pressed.
 - Offer only gestures the user finds without effort: 👍 on a question = accept
   the recommended option (a shortcut; buttons stay the main way). No other
   reactions (e.g. 👀 is not in the quick picker).
@@ -129,8 +160,10 @@ sit in the gateway path (hook/plugin), not in a second program.
   written to the issue (check that what it wrote is a verbatim relayed answer,
   not a paraphrase).
 - Bot setup is the owner's: he creates the bot in @BotFather (username must be
-  free, start with a letter and end in `bot`; short generic names are taken and
-  reported as "invalid"), runs `hermes gateway setup` -> Telegram -> Manual (the
+  free, start with a letter (no leading digit) and end in `bot`; short generic
+  names are taken and reported as "invalid"; pre-check candidates by fetching
+  `https://t.me/<name>`: a taken name's page contains `tgme_page_title`, and
+  check the project name on GitHub (account and repo search) at the same time), runs `hermes gateway setup` -> Telegram -> Manual (the
   QR option creates a NEW bot), enters the token there (never in chat),
   allow-list = his numeric ID from @userinfobot, home channel = that ID, skips
   the service install if he wants manual control. The gateway must then be
