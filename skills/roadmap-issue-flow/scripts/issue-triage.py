@@ -93,6 +93,11 @@ DAILY_USD_LIMIT = 3.0
 DAILY_USD_OUTSIDE = 1.0        # share of the daily limit for threads with outside authors
 SEARCH_INTERVAL_S = 6.5        # GitHub semantic/hybrid search: 10 requests per minute
 SEARCH_RESULTS = 8
+# the candidate search (#8, #39): 1 sends the whole title and the body's start, 2 short sets of distinctive terms,
+# because hybrid search returns only issues that hold every word of the query
+SEARCH_VERSION = 1
+SEARCH_SETS = 3                # term-set queries per repository and issue
+SET_TERMS = 4                  # terms in one set; a last set of 1-2 terms gives its first term to the set before
 MAX_MENTIONS = 30
 PRIORITY_PER_RUN = 8           # issues a round evaluates in priority mode, so relations work keeps its --max slots
 OUTSIDE_TEXT_HOURS = 24        # a thread with outside authors is re-evaluated for its title or body at most this often
@@ -516,6 +521,35 @@ def query_text(text):
     return re.sub(r"\s+", " ", text).strip()[:200]
 
 
+STOP_WORDS = frozenset("""a about above after again against all also am an and any are as at be because been before
+being below between both but by can could did do does doing down during each else few for from further had has have
+having he her here hers herself him himself his how if in into is it its itself just me more most my myself no nor not
+now of off on once only or other ought our ours ourselves out over own same she should so some such than that the their
+theirs them themselves then there these they this those through to too under until up very was we were what when where
+which while who whom why will with would you your yours yourself yourselves""".split())
+
+
+def search_terms(text):
+    """Distinctive words of text for the search, in order: case-folded, without code spans, URLs, the Source line,
+    stop words, words shorter than 3 and numbers. Only letters, digits, _ and inner hyphens remain, so no term
+    carries search syntax (a qualifier's :, a path's /, a leading - that negates)."""
+    text = re.sub(r"`[^`]*`|https?://\S+|^Source:.*$", " ", text or "", flags=re.M)
+    return [w for w in re.findall(r"\w+(?:-\w+)*", text.casefold())
+            if len(w) >= 3 and not w.isdigit() and w not in STOP_WORDS]
+
+
+def search_queries(issue, version):
+    """The texts the candidate search sends to each repository for issue. Version 1: the title and the body's start
+    as they are; version 2: up to SEARCH_SETS sets of SET_TERMS terms, the title's terms first, then the body's."""
+    if version < 2:
+        return list(dict.fromkeys(q for q in (query_text(issue["title"]), query_text(issue["body"])) if q))
+    terms = list(dict.fromkeys(search_terms(issue["title"]) + search_terms(issue["body"])))
+    sets = [terms[i:i + SET_TERMS] for i in range(0, len(terms), SET_TERMS)][:SEARCH_SETS]
+    if len(sets) > 1 and len(sets[-1]) < 3:
+        sets[-2].append(sets.pop()[0])
+    return [" ".join(s) for s in sets]
+
+
 def hybrid_search(repo, text):
     """GitHub hybrid issue search. It accepts only one repo: qualifier per query (two return nothing)."""
     wait = _last_search[0] + SEARCH_INTERVAL_S - time.time()
@@ -549,7 +583,7 @@ def find_candidates(issue):
         c["found_by"].add(why)
 
     for repo in proj(issue).repos:
-        for q in dict.fromkeys(q for q in (query_text(issue["title"]), query_text(issue["body"])) if q):
+        for q in search_queries(issue, SEARCH_VERSION):
             if _search_down[0]:
                 complete = False
                 break
