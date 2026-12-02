@@ -989,9 +989,10 @@ def merge_related(text, new, linked, complete, repos, replace=None):
     return "\n".join(out) or bullets([])
 
 
-def related_section(issue, earlier, linked, run):
-    """The related section body after this run: the earlier body merged with this run's links, and the reasons
-    an interrupted run saved (pending_reasons) in place of lines without a reason."""
+def related_section(issue, earlier, linked, run, force=None):
+    """The related section body after this run: the earlier body merged with this run's links, the reasons an
+    interrupted run saved (pending_reasons) in place of lines without a reason, and the lines of force ({key: line},
+    script-built) in place of any other line for their keys."""
     links = issue["related"] | {c["key"] for c, _ in linked}
     have = {}
     for line in (earlier or "").split("\n"):
@@ -1000,7 +1001,7 @@ def related_section(issue, earlier, linked, run):
     saved = run.state.get("pending_reasons", {}).get(issue["key"], {})
     fill = {k: line for k, line in saved.items() if line_key(line) == k and (k not in have or is_bare(have[k]))}
     return merge_related(earlier, related_lines(linked, ()), links, issue["related_complete"], set(REPO_PROJECT),
-                         fill)
+                         {**fill, **(force or {})})
 
 
 OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits in Needs decision for the owner to approve it "
@@ -1348,22 +1349,66 @@ DUP_SECTION_RE = re.compile(r"(### Duplicate check\n\n)(.*?)(\n\n### |\n\n<sub>|
 # the label of the block's group of rejected pairs; every line of the block is script-built and one line long, so
 # neither a title nor a reason can pose as a label
 DUP_REJECTED = "Pairs the owner rejected (not duplicates, never flagged again):"
+# the label of the original that flagged this issue: taking the issue out of Reject rejects the pair
+DUP_FLAGGED = "Probable duplicate of (Next step Reject until the owner decides; taking the issue out of Reject rejects it):"
+DUP_RELATED = "probable duplicate, see the flag above"      # the flagged issue's related line for its original
+TAKEN_OUT = "the owner took this issue out of Reject"
 CHECK_DOWN = "an outage stopped the duplicate check for this run"
 NOT_DUPLICATE_RE = re.compile(r"\bnot a duplicate of\s+((?:[\w.-]+/)?[\w.-]*#\d+)", re.I)
+
+
+def dup_groups(body):
+    """The duplicate-check block of a triage record as [label, lines] in order: a label is any line that is not a "- "
+    line starting with an issue reference (a note is a label without lines); [] for no record or no block."""
+    m = DUP_SECTION_RE.search(body or "")
+    groups = []
+    for line in (m.group(2) if m else "").split("\n"):
+        if line.startswith("- ") and line_key(line[2:]):
+            if not groups:
+                groups.append(["", []])
+            groups[-1][1].append(line)
+        elif line:
+            groups.append([line, []])
+    return groups
 
 
 def dup_named(body):
     """The issues that the duplicate-check block of a triage record names, each with whether the owner rejected the
     pair (a line under DUP_REJECTED); {} for no record or no block."""
-    m = DUP_SECTION_RE.search(body or "")
-    named, group = {}, None
-    for line in (m.group(2) if m else "").split("\n"):
-        key = line_key(line[2:]) if line.startswith("- ") else None
-        if key:
-            named[key] = named.get(key, False) or group == DUP_REJECTED
-        elif line:
-            group = line
+    named = {}
+    for label, lines in dup_groups(body):
+        for line in lines:
+            key = line_key(line[2:])
+            named[key] = named.get(key, False) or label == DUP_REJECTED
     return named
+
+
+def left_reject(s):
+    """Whether the owner took an issue out of Reject: open, no longer Reject proposed, and a Next step other than
+    Reject. An empty Next step (a reset, a re-scope by a brainstorm) never is."""
+    return s["open"] and s["status"] != REJECT_PROPOSED and s["next_step"] not in (None, "Reject")
+
+
+def rejected_line(key, index, why):
+    """A script-built line for the block's group of rejected pairs."""
+    s = index.get(key)
+    head = f"{ref(key)} ({'open' if s['open'] else 'closed'}) {neutralise(s['title'], 120)}" if s else ref(key)
+    return f"- {head}: {why}"
+
+
+def own_rejections(record, issue, index):
+    """The pairs that the owner rejected in the issue's own triage record, by key, each with the line that the next
+    record keeps: a line under DUP_REJECTED word for word, and a pair that flagged the issue once its fields show that
+    the owner took it out of Reject. GitHub is their memory, so a lost state.json loses none of them."""
+    out, left = {}, left_reject(issue)
+    for label, lines in dup_groups(record):
+        for line in lines:
+            key = line_key(line[2:])
+            if label == DUP_REJECTED:
+                out.setdefault(key, line)
+            elif label == DUP_FLAGGED and left:
+                out.setdefault(key, rejected_line(key, index, TAKEN_OUT))
+    return out
 
 
 def outside_text(outside_author, body):
@@ -1391,13 +1436,13 @@ def spec_text(key):
         return f.read(JUDGE_TEXT_CHARS)
 
 
-def pair_side(key, title, body, outside_author, status, comments):
-    """One issue of a pair: its title and text (for outside text the committed analysis when the mirror holds one,
-    since an outside author can still edit the body, 39-R5), whether that is outside text and whether the issue has
-    an analysis."""
-    outside = outside_text(outside_author, body)
-    return dict(key=key, number=int(key.partition("#")[2]), title=title, outside=outside,
-                text=(outside and spec_text(key)) or body or "", analysed=analysed(status, comments))
+def pair_side(c, status, comments):
+    """One issue of a pair, from its candidate entry c (key, id, title, state, outside by its author, body): its title
+    and text (for outside text the committed analysis when the mirror holds one, since an outside author can still
+    edit the body, 39-R5), whether that is outside text, whether the issue has an analysis, and c itself."""
+    outside = outside_text(c["outside"], c["body"])
+    return dict(key=c["key"], number=int(c["key"].partition("#")[2]), title=c["title"], outside=outside,
+                text=(outside and spec_text(c["key"])) or c["body"] or "", analysed=analysed(status, comments), cand=c)
 
 
 def orient(a, b):
@@ -1426,11 +1471,12 @@ class DupCheck:
     """What the duplicate check of one issue found. pairs: the pairs it meant to judge, in order, each with id,
     original and duplicate (see pair_side), only_reported (both issues have an analysis), outside (its call holds
     outside text), words (the owner's words about the pair) and verdict (the validated answer, None while unjudged);
-    rejected: the candidates whose pair the owner rejected in his own words (C7); cut: candidates the cap left out;
-    problems: why pairs stayed unjudged. The check is complete when problems is empty."""
+    rejected: the candidates whose pair the owner rejected in his own words (C7); carried: the pairs he rejected in the
+    issue's own record (own_rejections); cut: candidates the cap left out; problems: why pairs stayed unjudged. The
+    check is complete when problems is empty."""
 
     def __init__(self):
-        self.pairs, self.rejected, self.cut, self.problems = [], [], 0, []
+        self.pairs, self.rejected, self.carried, self.cut, self.problems = [], [], {}, 0, []
 
     def fail(self, why):
         if why not in self.problems:
@@ -1440,13 +1486,15 @@ class DupCheck:
 def pair_up(issue, cands, run, record, rewrite, check):
     """Fills check with the issue's pairs (39-R2 to R6, R20): its candidates and its linked issues, open and in its
     repository, until PAIRS_PER_ISSUE. A pair named in the other issue's triage record is skipped, and one named in
-    the issue's own record unless this run replaces that record and the owner did not reject the pair (C6); a pair
-    the owner rejects in his own words is skipped and kept in check.rejected (C7)."""
+    the issue's own record unless this run replaces that record and the owner did not reject the pair (C6, the
+    rejections in check.carried); a pair the owner rejects in his own words is skipped and kept in check.rejected
+    (C7)."""
     key, repo, owner = issue["key"], issue["repo"], proj(issue).owner
     mine = run.thread(key)
     my_words = owner_words(mine, owner)
-    named = {k for k, rejected in dup_named(record).items() if rejected or not rewrite}
-    me = pair_side(key, issue["title"], issue["body"], not issue["author_trusted"], issue["status"], mine)
+    named = set(check.carried) | (set() if rewrite else set(dup_named(record)))
+    me = pair_side(dict(key=key, id=issue["id"], title=issue["title"], state="open", outside=not issue["author_trusted"],
+                        body=issue["body"]), issue["status"], mine)
     linked = sorted(issue["related"] - set(cands), key=lambda k: int(k.partition("#")[2]))
     order = [k for k in [*cands, *linked]
              if k != key and k.partition("#")[0] == repo and run.index.get(k, {}).get("open", True)]
@@ -1472,7 +1520,7 @@ def pair_up(issue, cands, run, record, rewrite, check):
         found = newest_record(theirs, TRIAGE_MARK)
         if other in named or key in dup_named(found and found[1]):
             continue
-        side = pair_side(other, c["title"], c["body"], c["outside"], run.index.get(other, {}).get("status"), theirs)
+        side = pair_side(c, run.index.get(other, {}).get("status"), theirs)
         original, duplicate, only_reported = orient(me, side)
         words = [w for w in my_words if other in mention_keys(w, repo)]
         words += [w for w in their_words if key in mention_keys(w, repo)]
@@ -1553,8 +1601,10 @@ def judge_pairs(issue, check, run):
 def duplicate_check(issue, cands, run, record=None, rewrite=True):
     """The duplicate check of an open issue (#39) up to the verdicts. record is the issue's triage record before this
     run; rewrite: this run replaces it. Never raises for GitHub or the judge: an outage stops the check for the rest of
-    the run (the run's outage flag is set once) and leaves the issue not checked, with its other writes going on."""
+    the run (the run's outage flag is set once) and leaves the issue not checked, with its other writes going on. The
+    rejected pairs of the record are carried in any case, so no failure loses one."""
     check = DupCheck()
+    check.carried = own_rejections(record, issue, run.index)
     try:
         if run.check_down:
             raise Outage(CHECK_DOWN)
@@ -1572,9 +1622,49 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True):
     return check
 
 
-def dup_block(check):
-    """The script-built duplicate-check block of the record (39-R12), or "" when there is nothing to say."""
-    parts = []
+def flagged_pairs(check, key):
+    """The confirmed pairs that flag the issue behind key as a probable duplicate."""
+    return [p for p in check.pairs if p["verdict"] and p["verdict"]["duplicate"] and not p["only_reported"]
+            and p["duplicate"]["key"] == key]
+
+
+def may_hold(p):
+    """Whether the flagged issue's record may hold the judge's reason and additions for pair p (39-R12): the pair
+    holds no outside text, or the flagged issue's own text is outside, so its thread is analysed alone anyway."""
+    return not p["outside"] or p["duplicate"]["outside"]
+
+
+def dup_line(p, other):
+    """The block's script-built line for pair p, naming its issue other (a side) like a related line, with whether
+    the verdict rested on outside text, and the judge's reason and additions where may_hold allows. The judge's words
+    are neutralised to one paragraph, so they never start a line of the block."""
+    c, v = other["cand"], p["verdict"]
+    line = (f"- {ref(c['key'])} ({c['state']}{', outside author' if c['outside'] else ''}) "
+            f"{neutralise(c['title'], 120)}; verdict on outside text: {'yes' if p['outside'] else 'no'}")
+    if may_hold(p):
+        line += f"; reason: {v['reason'].rstrip('. ')}; adds: {'; '.join(v['additions']) or 'nothing'}"
+    return line
+
+
+def chat_reason(p, other):
+    """The judge's reason and additions for the owner's chat line, without markup, where the record may not hold them."""
+    v = p["verdict"]
+    return (f"{ref(other['key'])}: the check's reason: {plain(v['reason'], 300)}; adds: "
+            f"{plain('; '.join(v['additions']), 300) or 'nothing'}")
+
+
+def dup_block(check, key):
+    """The script-built duplicate-check block of the record of the issue behind key (39-R12), or "" when there is
+    nothing to say: the original that flagged it, the rejected pairs (those of its earlier record first), and why the
+    check is incomplete."""
+    parts, flagged = [], flagged_pairs(check, key)
+    if flagged:
+        parts.append(DUP_FLAGGED + "\n\n" + dup_line(flagged[0], flagged[0]["original"]))
+    rejected = list(check.carried.values()) + [
+        f"- {ref(c['key'])} ({c['state']}) {neutralise(c['title'], 120)}: the owner says it is not a duplicate"
+        for c in check.rejected if c["key"] not in check.carried]
+    if rejected:
+        parts.append(DUP_REJECTED + "\n\n" + "\n".join(dict.fromkeys(rejected)))
     if check.problems:
         unjudged = sum(p["verdict"] is None for p in check.pairs)
         counted = f" ({unjudged} of {len(check.pairs)} pairs without a verdict)" if check.pairs else ""
@@ -1582,10 +1672,6 @@ def dup_block(check):
                      "candidate is a duplicate.")
     if check.cut:
         parts.append(f"Cut by the cap ({PAIRS_PER_ISSUE} pairs per issue): candidates not compared: {check.cut}.")
-    if check.rejected:
-        parts.append(DUP_REJECTED + "\n\n" + "\n".join(
-            f"- {ref(c['key'])} ({c['state']}) {neutralise(c['title'], 120)}: the owner says it is not a duplicate"
-            for c in check.rejected))
     return "\n\n".join(parts)
 
 
@@ -1593,7 +1679,22 @@ def apply_full(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
     found = find_comment(issue, TRIAGE_MARK)
     earlier = earlier_related(found) or ""     # a re-triage keeps the earlier lines
-    dup = dup_block(duplicate_check(issue, cands, run, found and found[1])) if DUPLICATE_CHECK else ""
+    check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else None
+    flagged = flagged_pairs(check, issue["key"]) if check else []
+    links, chat = {}, []           # the pairs' forced links: key -> (candidate, script-built reason)
+    if flagged:                    # Reject; triage's own next step becomes the first alternative (39-R10)
+        original = flagged[0]["original"]
+        r = dict(r, next_step="Reject", alternatives=[
+            dict(option=f"{r['next_step']} (triage's own choice; it applies if the owner rejects the flag)",
+                 why_not=r["next_step_reason"]), *r["alternatives"]],
+                 next_step_reason=f"probable duplicate of {ref(original['key'])}, see the duplicate check above")
+        rec["next_step"] = "Reject"
+        links[original["key"]] = (original["cand"], DUP_RELATED)
+        if not may_hold(flagged[0]):
+            chat.append(chat_reason(flagged[0], original))
+    picks = [x for x in picks if x[0]["key"] not in links] + [x for k, x in links.items() if k not in issue["related"]]
+    force = {k: related_lines([x], ())[0] for k, x in links.items()}
+    dup = dup_block(check, issue["key"]) if check else ""
     outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
     note = OUTSIDE_IDEA_NOTE if outside_idea else ""
     status = issue["status"] or BACKLOG            # the Status after this run; ensure_item fills an empty one
@@ -1607,7 +1708,7 @@ def apply_full(issue, r, cands, run, rec):
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
-    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run), note,
+    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run, force), note,
                 priority_rows, dup)                # fails before any write
     changes, dry = [], run.dry
     ensure_item(issue, dry, BACKLOG, changes)
@@ -1619,14 +1720,18 @@ def apply_full(issue, r, cands, run, rec):
     if status != issue["status"]:
         set_status(issue, status, dry, changes, " (outside idea, owner approves first)" if outside_idea else "")
     changes += [c for c in (f"Estimate={r['minutes']}", priority_change, f"Next step={r['next_step']}") if c]
-    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run), note,
+    if flagged:
+        changes.append(f"probable duplicate of {ref(flagged[0]['original']['key'])}")
+    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run, force), note,
                        priority_rows, dup)
     if not dry:
         step = "Triage" if issue["estimate"] is None else "Triage (again)"
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
     priority_field = [("Priority", {"option": priority})] if priority else []
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
-    return publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
+    changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
+    run.threads.pop(issue["key"], None)            # a later check in this run reads the new record
+    return changes + chat                          # the judge's words for the chat line only, never the record
 
 
 def apply_relations(issue, r, cands, run, rec):

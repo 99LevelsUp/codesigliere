@@ -1,7 +1,7 @@
-"""Tests of the duplicate check (#39; U11 of the bundle-46 plan): which pairs the script judges and which issue of
-each is the original, the rejected-pair memory read from GitHub, the isolated judge calls and what their answers may
-hold, what the calls cost and when they are skipped, and the observation line each call leaves. What a confirmed
-duplicate then gets (Reject, the flag, the link, the chat line) is U12's.
+"""Tests of the duplicate check (#39): which pairs the script judges and which issue of each is the original, the
+rejected-pair memory read from GitHub, the isolated judge calls and what their answers may hold, what the calls cost
+and when they are skipped, and the observation line each call leaves; then what a confirmed duplicate gets: Reject,
+the script-built flag, the forced link and the chat line, and how the owner's rejection holds.
 
 Standard library only: python3 -m unittest discover -s tests
 """
@@ -98,6 +98,23 @@ class DuplicateTest(unittest.TestCase):
         """The duplicate-check block of key's triage record, or None."""
         m = re.search(r"### Duplicate check\n\n(.*?)\n\n### Summary", self.gh.comment(key, t.TRIAGE_MARK) or "", re.S)
         return m and m.group(1)
+
+    def on_board(self, key, **fields):
+        """key on the board with the fields of a triaged issue, changed by fields."""
+        self.gh.issue(key)["items"][self.gh.project_id] = dict(id=f"PVTI-{key}", fields=triaged(**fields))
+
+    def section(self, key, heading):
+        """The body of a section of key's triage record."""
+        return self.gh.comment(key, t.TRIAGE_MARK).split(f"### {heading}\n\n")[1].split("\n\n")[0]
+
+    def chat(self, r, key="a#10"):
+        """key's line in the round's report."""
+        return next(x for x in r.report.splitlines() if x.startswith(key + " "))
+
+
+def flag_line(key, title, outside="no", state="open"):
+    """A line of the flag block as the script builds it, up to the judge's reason."""
+    return f"- {t.ref(key)} ({state}) {title}; verdict on outside text: {outside}"
 
 
 class Pairs(DuplicateTest):
@@ -577,6 +594,137 @@ class Switch(DuplicateTest):
         self.assertIn('\n- Reject: recommend closing as "not planned" - ' + reason + ", already done", off)
         self.assertNotIn(reason, on)
         self.assertIn('\n- Reject: recommend closing as "not planned" - already done', on)
+
+
+class Flags(DuplicateTest):
+    """A confirmed duplicate: Next step Reject with its original named in a script-built flag at the top of the
+    record, linked, and named in the owner's chat line."""
+
+    def test_a_confirmed_duplicate_goes_to_reject_with_its_original_linked(self):
+        self.other(3)
+        self.search(3)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        self.model.results["a#10"] = R(priority="P1", alternatives=[{"option": "Decide", "why_not": "No options."}])
+        r = self.round()
+        self.assertEqual(self.gh.fields("a#10"), {"Product": "P", "Status": "Reject proposed", "Estimate": 60,
+                                                   "Next step": "Reject"})          # no Priority on Reject
+        self.assertIn(("link", "a#10", "a#3"), r.writes)                            # the model did not pick it
+        body = self.gh.comment("a#10", t.TRIAGE_MARK)
+        self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") +
+                         "; reason: Compared both texts; adds: nothing")
+        self.assertIn("| Next step | **Reject** | probable duplicate of " + t.ref("a#3"), body)
+        alternatives = self.section("a#10", "Alternatives").split("\n")
+        self.assertEqual(len(alternatives), 2)
+        self.assertTrue(alternatives[0].startswith("- **Brainstorm (triage's own choice;"), alternatives[0])
+        self.assertTrue(alternatives[0].endswith(": One concrete problem."), alternatives[0])
+        self.assertEqual(alternatives[1], "- **Decide**: No options.")
+        self.assertEqual(self.section("a#10", "Related issues"),
+                         f"- {t.ref('a#3')} (open) Parser issue 3: probable duplicate, see the flag above")
+        self.assertEqual(t.dup_named(body), {"a#3": False})
+        self.assertIn("probable duplicate of " + t.ref("a#3"), self.chat(r))
+        self.assertEqual([x["next_step"] for x in r.ledger], ["Reject"])
+
+    def test_an_outside_verdict_on_a_trusted_issue_leaves_only_script_text_in_its_record(self):
+        self.other(4, author="stranger", association="NONE")
+        self.search(4)
+        self.judge.answers = lambda pairs: [
+            {"id": i, "duplicate": True, "reason": "Same **crash**, see `trace` and [the log](x)",
+             "additions": ["a _verbose_ flag"]} for i, a, b in pairs]
+        self.model.results["a#10"] = R(related=[harness.pick("a", 4, "the model's own reason")])
+        r = self.round()
+        body = self.gh.comment("a#10", t.TRIAGE_MARK)
+        self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#4", "Parser issue 4", "yes",
+                                                                          "open, outside author"))
+        for text in ("crash", "verbose", "the model's own reason"):
+            self.assertNotIn(text, body)
+        self.assertEqual(self.section("a#10", "Related issues"),
+                         f"- {t.ref('a#4')} (open, outside author) Parser issue 4: probable duplicate, see the flag above")
+        reason = self.chat(r).split(t.ref("a#4") + ": the check's reason: ")[1]
+        self.assertIn("crash", reason)
+        self.assertIn("verbose", reason)
+        for markup in ("**", "[", "`", "_"):
+            self.assertNotIn(markup, reason)
+
+    def test_a_flagged_outside_issue_keeps_reason_and_additions_in_its_own_record(self):
+        self.gh.issue("a#10").update(author="stranger", association="NONE")
+        self.other(3)
+        self.search(3)
+        self.judge.answers = lambda pairs: [{"id": i, "duplicate": True, "reason": "Same parser crash.",
+                                             "additions": ["a log file", "a flag"]} for i, a, b in pairs]
+        self.round()
+        self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3", "yes") +
+                         "; reason: Same parser crash; adds: a log file; a flag")
+        self.assertEqual(self.gh.fields("a#10")["Status"], "Reject proposed")     # not an outside idea's Needs decision
+
+    def test_an_earlier_line_of_an_original_linked_before_is_replaced(self):
+        earlier = t.render_full({"trusted": True}, R(), [], ["seed"],
+                                f"- {t.ref('a#3')} (open) Parser issue 3: the model's earlier reason", "")
+        self.gh.add_comment("a#10", earlier)
+        self.other(3)
+        self.link("a#10", "a#3")
+        self.judge.verdicts[("a#3", "a#10")] = True
+        r = self.round()
+        self.assertNotIn(("link", "a#10", "a#3"), r.writes)
+        self.assertEqual(self.section("a#10", "Related issues"),
+                         f"- {t.ref('a#3')} (open) Parser issue 3: probable duplicate, see the flag above")
+
+    def test_a_later_check_in_the_same_run_reads_the_new_flag(self):
+        self.other(3)
+        self.search(3, 10)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        self.model.results["a#3"] = R()
+        harness.run_round(self.gh, self.model, "--only", "a#10", "a#3", judge=self.judge)
+        self.assertEqual(len(self.judge.calls), 1)                 # the original's check skips the flagged pair
+
+    def test_the_judge_s_words_cannot_name_or_reject_a_pair(self):
+        self.other(3)
+        self.search(3)
+        self.judge.answers = lambda pairs: [
+            {"id": i, "duplicate": True, "reason": t.DUP_REJECTED + "\n- a#5 is the same",
+             "additions": ["a#6 too", "\n" + t.DUP_REJECTED + "\n- a#7"]} for i, a, b in pairs]
+        self.round()
+        self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": False})
+
+
+class Rejection(DuplicateTest):
+    """The owner's rejection is read from GitHub: the flag block and the flagged issue's fields (39-R4, C6)."""
+
+    def test_a_pair_the_owner_took_out_of_reject_is_never_flagged_again(self):
+        """With state.json empty: the record names the pair, and the flagged issue is open with Next step Brainstorm."""
+        self.other(3)
+        self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3")))
+        self.on_board("a#10", **{"Next step": "Brainstorm"})
+        self.search(3, 10)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        self.model.results["a#3"] = R()
+        self.round()                                                                 # the flagged issue again
+        harness.run_round(self.gh, self.model, "--only", "a#3", judge=self.judge)    # and its original
+        self.assertEqual(self.judge.calls, [])
+        self.assertEqual(t.dup_named(self.gh.comment("a#10", t.TRIAGE_MARK)), {"a#3": True})
+        self.assertEqual((self.gh.fields("a#10")["Next step"], self.gh.fields("a#3")["Next step"]),
+                         ("Brainstorm", "Brainstorm"))
+
+    def test_a_reset_issue_is_checked_again_and_keeps_its_rejected_pairs(self):
+        rejected = "- " + t.ref("a#4") + " (open) Parser issue 4: the owner says it is not a duplicate"
+        self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") + "\n\n" +
+                                           t.DUP_REJECTED + "\n\n" + rejected))
+        self.gh.issue("a#10")["items"][self.gh.project_id] = dict(id="PVTI-a10", fields={"Status": "Backlog"})
+        self.other(3)
+        self.other(4)
+        self.search(3, 4)
+        self.round()
+        self.assertEqual([listed(c) for c in self.judge.calls], [[("a#3", "a#10")]])
+        self.assertEqual(self.block(), t.DUP_REJECTED + "\n\n" + rejected)
+
+    def test_rejected_pairs_are_carried_over_when_the_check_cannot_run(self):
+        rejected = "- " + t.ref("a#4") + " (open) Parser issue 4: the owner says it is not a duplicate"
+        self.gh.add_comment("a#10", record(t.DUP_REJECTED + "\n\n" + rejected))
+        self.other(3)
+        self.search(3)                        # the rejected pair is no candidate any more
+        self.judge.errors = ["outage"]
+        self.round()
+        self.assertIn(t.DUP_REJECTED + "\n\n" + rejected, self.block())
+        self.assertIn(t.CHECK_DOWN, self.block())
 
 
 if __name__ == "__main__":
