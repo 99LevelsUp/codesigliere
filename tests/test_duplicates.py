@@ -355,6 +355,8 @@ class Calls(DuplicateTest):
         self.assertTrue(prompt.rstrip().endswith(" ====="), prompt[-80:])
         for n in range(1, 10):
             self.assertIn(f"--- a#{n}\nTitle: ", prompt)
+        for i in range(1, 9):                                           # every pair keeps a share of the owner's words
+            self.assertIn(f"The owner's words about pair {i}:\n#", prompt)
         plain_ = "x" * t.JUDGE_TEXT_CHARS                                # today's texts are kept whole
         pairs = [{"id": i, "original": side(1, plain_), "duplicate": side(i + 1, plain_), "only_reported": False,
                   "outside": False, "words": [], "verdict": None} for i in range(1, 9)]

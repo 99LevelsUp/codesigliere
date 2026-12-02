@@ -142,7 +142,8 @@ PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says whe
 OUTSIDE_PAIRS_PER_ISSUE = int(DAILY_USD_OUTSIDE // JUDGE_OUTSIDE_CALL_USD)
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
 # the judge's prompt is one argv string, and Linux takes at most 128 KiB per argument (MAX_ARG_STRLEN): its bytes are
-# capped well under that, the owner's words first, then each issue's block to an equal share of the rest
+# capped well under that: each pair's owner words to an equal share of JUDGE_WORDS_BYTES, then each issue's block
+# to an equal share of the rest
 JUDGE_PROMPT_BYTES = 100_000
 JUDGE_WORDS_BYTES = 20_000
 DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate check they never had (39-R18): slow, continuous
@@ -943,12 +944,13 @@ def prompt_judge(pairs):
     whole prompt to JUDGE_PROMPT_BYTES)."""
     sides = {s["key"]: s for p in pairs for s in (p["original"], p["duplicate"])}
     listing = "\n".join(f"Pair {p['id']}: {p['original']['key']} and {p['duplicate']['key']}" for p in pairs)
-    words = "".join(f"\n\nThe owner's words about pair {p['id']}:\n" + "\n\n".join(defang(w[:1500]) for w in p["words"])
-                    for p in pairs if p["words"])
+    said = [p for p in pairs if p["words"]]          # each pair's words to an equal share of JUDGE_WORDS_BYTES
+    words = "".join(clip_bytes(f"\n\nThe owner's words about pair {p['id']}:\n" +
+                               "\n\n".join(defang(w[:1500]) for w in p["words"]), JUDGE_WORDS_BYTES // len(said))
+                    for p in said)
     if words:
-        words = clip_bytes("\n\nThe owner's own words about a pair decide it: where he says that two issues differ, "
-                           "answer false; where he says that one repeats the other, answer true." + words,
-                           JUDGE_WORDS_BYTES)
+        words = ("\n\nThe owner's own words about a pair decide it: where he says that two issues differ, answer "
+                 "false; where he says that one repeats the other, answer true." + words)
     begin, end = fence()
     head = (f"You are checking pairs of GitHub issues of one repository for duplicates. You have no tools and need "
             f"none: every text is below.\n\n{SECURITY}\n\nDefinition: {DUPLICATE_RULE} There is no score or "
