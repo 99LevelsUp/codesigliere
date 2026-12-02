@@ -168,7 +168,7 @@ class Search(SafetyTest):
             if fail and fail(len(calls)):
                 raise fail(len(calls))("search/issues failed: HTTP 502: Bad Gateway")
             return json.dumps({"items": []})
-        with mock.patch.object(t, "gh", gh), mock.patch.object(t, "SEARCH_VERSION", version, create=True), \
+        with mock.patch.object(t, "gh", gh), mock.patch.object(t, "SEARCH_VERSION", version), \
                 mock.patch.object(t, "log", lambda msg: None):
             cands, complete = t.find_candidates(issue)
         return calls, complete

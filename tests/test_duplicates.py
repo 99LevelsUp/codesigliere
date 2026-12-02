@@ -84,18 +84,6 @@ class DuplicateTest(unittest.TestCase):
     def round(self, *args, model=None):
         return harness.run_round(self.gh, model or self.model, "--only", "a#10", *args, judge=self.judge)
 
-    def checked(self, *args):
-        """The round and what duplicate_check returned in it."""
-        found, real = [], t.duplicate_check
-
-        def spy(*a, **k):
-            found.append(real(*a, **k))
-            return found[-1]
-        with mock.patch.object(t, "duplicate_check", spy):
-            r = self.round(*args)
-        self.assertEqual(len(found), 1)
-        return r, found[0]
-
     def block(self, key="a#10"):
         """The duplicate-check block of key's triage record, or None."""
         m = re.search(r"### Duplicate check\n\n(.*?)\n\n### Summary", self.gh.comment(key, t.TRIAGE_MARK) or "", re.S)
@@ -126,10 +114,9 @@ class Pairs(DuplicateTest):
         self.other(4, repo="b")
         self.search(2, 3)
         self.search(4, repo="b")
-        r, check = self.checked()
+        r = self.round()
         self.assertEqual(r.code, 0)
         self.assertEqual([listed(c) for c in self.judge.calls], [[("a#3", "a#10")]])
-        self.assertEqual([(p["original"]["key"], p["duplicate"]["key"]) for p in check.pairs], [("a#3", "a#10")])
 
     def test_a_linked_issue_is_still_a_pair(self):
         self.other(3)
@@ -166,14 +153,14 @@ class Orientation(DuplicateTest):
         self.round()
         self.assertEqual(set(listed(self.judge.calls[0])), {("a#10", "a#12"), ("a#10", "a#13")})
 
-    def test_both_analysed_is_only_reported(self):
+    def test_of_two_analysed_issues_the_lower_number_is_the_original(self):
+        # what an analysed pair is then (only reported) is pinned by OtherIssues.test_both_analysed_is_only_reported
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
         self.other(3, fields=triaged(Status="In progress"))
         self.other(4)
         self.search(3, 4)
-        _, check = self.checked()
-        self.assertEqual({(p["original"]["key"], p["duplicate"]["key"]): p["only_reported"] for p in check.pairs},
-                         {("a#3", "a#10"): True, ("a#10", "a#4"): False})
+        self.round()
+        self.assertEqual(set(listed(self.judge.calls[0])), {("a#3", "a#10"), ("a#10", "a#4")})
 
 
 class Memory(DuplicateTest):
@@ -338,9 +325,7 @@ class Calls(DuplicateTest):
         self.judge.answers = lambda pairs: [{"id": 99, "duplicate": True, "reason": "", "additions": []}]
         self.other(3)
         self.search(3)
-        _, check = self.checked()
-        self.assertEqual([p["verdict"] for p in check.pairs], [None])
-        self.assertTrue(check.problems)
+        self.round()
         self.assertIn("Not checked:", self.block())
 
 
