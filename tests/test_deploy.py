@@ -79,12 +79,10 @@ class DeployTest(unittest.TestCase):
         with open(os.path.join(base, rel)) as f:
             return f.read()
 
-    def commit(self, files, message, remove=()):
-        """Commit the files (path -> text) and removals, push to origin's main, return the commit."""
+    def commit(self, files, message):
+        """Commit the files (path -> text), push to origin's main, return the commit."""
         for rel, text in files.items():
             self.write(self.repo, rel, text)
-        for rel in remove:
-            self.git("rm", "-q", rel)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
         self.git("push", "-q", "origin", "main")
