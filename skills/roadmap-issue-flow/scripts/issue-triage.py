@@ -127,8 +127,9 @@ JUDGE_CALL_USD = 0.70          # per-call cap of the judge (twice the calibratio
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
 JUDGE_TEXT_CHARS = 6000        # of each issue's text in the judge's prompt
 DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate check they never had (39-R18): slow, continuous
-# GitHub's "Duplicate of #N" marking on a flagged issue (39-R15): off until 39-R16's recorded test on GitHub
-MARK_DUPLICATES = False
+# GitHub's "Duplicate of #N" marking on a flagged issue (39-R15), posted bare: on after 39-R16's recorded test on
+# GitHub and the owner's decision of 02.12.2026 (#39)
+MARK_DUPLICATES = True
 
 MARK_PREFIX = "<!-- roadmap-issue-flow:"
 TRIAGE_MARK = MARK_PREFIX + "triage -->"
