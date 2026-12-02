@@ -151,7 +151,7 @@ OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
 # owner or a collaborator, bare or with the marker line triage used before, is triage's own write: never a step
 # record, the owner's words or a mention. The owner writing the same text himself is read the same way.
 DUPLICATE_MARKING = "Duplicate of #{number}"
-DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #\d+" % re.escape(MARK_PREFIX), re.I)
+DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % re.escape(MARK_PREFIX), re.I)
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
 # of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
 # owner's newest words. The ids reach the model's context, which states them before the untrusted text.
@@ -357,9 +357,12 @@ def model_key(repo, number):
         return None
 
 
+ZWSP = "\u200b"      # a zero-width space: posted text breaks mentions and references with it, RELATED_KEY_RE reads it
+
+
 def ref(key):
     """An issue reference that GitHub does not turn into a link or a cross-reference."""
-    return key.replace("#", "#\u200b")
+    return key.replace("#", "#" + ZWSP)
 
 
 def login(user):
@@ -461,6 +464,12 @@ def wanted_mode(s, state):
     if not s["estimate"] or not s["next_step"]:
         return "full"
     return "relations" if s["key"] not in state["relations_checked"] else None
+
+
+def triaged_leaf(s, state):
+    """Whether an issue summary is an open leaf that full triage has handled: it wants no work or only a relations
+    run."""
+    return s["open"] and wanted_mode(s, state) in (None, "relations")
 
 
 def stamp(n):
@@ -602,6 +611,11 @@ def hybrid_search(repo, text):
             if it.get("repository_url", "").lower() == want and "pull_request" not in it]
 
 
+def snippet(body):
+    """The start of an issue's text for the context file, on one line."""
+    return re.sub(r"\s+", " ", body)[:300]
+
+
 def find_candidates(issue):
     """Possible related issues: (candidates by key, complete?)."""
     excluded = {issue["key"]} | issue["related"] | {k for k in map(node_key, issue["subs"]) if k}
@@ -616,7 +630,7 @@ def find_candidates(issue):
             return
         outside = association not in TRUSTED_AUTHORS
         c = cands.setdefault(key, dict(key=key, title=title, state=state.lower(), id=node_id, outside=outside,
-                                       snippet="" if outside else re.sub(r"\s+", " ", body or "")[:300],
+                                       snippet="" if outside else snippet(body or ""),
                                        body=body or "", found_by=set()))     # the body only for the judge
         c["found_by"].add(why)
 
@@ -1024,10 +1038,10 @@ def neutralise(text, limit=2500):
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = text.replace("`", "'")
     text = LINKISH_RE.sub(lambda m: f"`{m.group(0)}`", text)
-    text = re.sub(r"@(?=\w)", "@\u200b", text)
-    text = re.sub(r"#(?=\d)", "#\u200b", text)
-    text = re.sub(r"\b(GH)-(?=\d)", "\\1-\u200b", text, flags=re.I)
-    text = text.replace("![", "!\u200b[").replace("](", "]\u200b(")
+    text = re.sub(r"@(?=\w)", "@" + ZWSP, text)
+    text = re.sub(r"#(?=\d)", "#" + ZWSP, text)
+    text = re.sub(r"\b(GH)-(?=\d)", "\\1-" + ZWSP, text, flags=re.I)
+    text = text.replace("![", "!" + ZWSP + "[").replace("](", "]" + ZWSP + "(")
     text = re.sub(r"\s*\n\s*", " ", text).strip()
     return re.sub(r"^[#|=*+-]+\s*", "", text).rstrip("\\")
 
@@ -1054,7 +1068,7 @@ def related_lines(picks, already):
     return lines + [f"{ref(k)} (linked earlier)" for k in sorted(already)]
 
 
-RELATED_KEY_RE = re.compile(r"([\w.-]+)#\u200b?(\d+)(?!\w)")       # re reads the escape
+RELATED_KEY_RE = re.compile(r"([\w.-]+)#" + ZWSP + r"?(\d+)(?!\w)")
 
 
 def line_key(item):
@@ -1309,7 +1323,7 @@ def bare_links(issue, run):
         if c:
             withheld = outside_text(c["outside"], c["body"])
             out[key] = dict(key=key, title=c["title"], state=c["state"], outside=c["outside"],
-                            snippet=None if withheld else re.sub(r"\s+", " ", c["body"])[:300])
+                            snippet=None if withheld else snippet(c["body"]))
     return out
 
 
@@ -1932,13 +1946,10 @@ def flag_in_record(pairs, run):
     return f"{key} [duplicate] {plain(s['title'])}: {'; '.join(changes)}"
 
 
-MARKED_RE = re.compile(r"Duplicate of #(\d+)\s*$", re.I)
-
-
 def marked_numbers(comments):
     """The issue numbers that trusted comments mark this issue a duplicate of, with or without a marker line."""
     return {int(m.group(1)) for c in comments if c.get("author_association") in TRUSTED_AUTHORS
-            and is_duplicate_marking(c.get("body")) for m in [MARKED_RE.search(c["body"])] if m}
+            for m in [DUPLICATE_MARKING_RE.fullmatch((c.get("body") or "").strip())] if m}
 
 
 def mark_duplicate(issue, original, run, changes):
@@ -1997,8 +2008,8 @@ def observe_flags(run):
                     stats_line(dict(date=now_iso(), project=str(proj(s)), issue=key, step="duplicate-outcome",
                                     pairs=[dict(original=k, duplicate=key, outcome="rejected by the owner")
                                            for k in keys]))
-                undo = "".join(f'; undo the "Duplicate of #{k.partition("#")[2]}" marking by hand (Undo on its event '
-                               "in the issue's timeline)" for k in marked)
+                undo = "".join(f'; undo the "{DUPLICATE_MARKING.format(number=k.partition("#")[2])}" marking by hand '
+                               "(Undo on its event in the issue's timeline)" for k in marked)
                 run.report.append(f"{key} [duplicate] {plain(s['title'])}: the owner took it out of Reject; recorded "
                                   f"as not a duplicate of {', '.join(ref(k) for k in keys)}{undo}")
         except Outage:
@@ -2038,9 +2049,9 @@ def apply_full(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
     found = find_comment(issue, TRIAGE_MARK)
     earlier = earlier_related(found) or ""     # a re-triage keeps the earlier lines
-    check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else None
+    check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else DupCheck()
     key = issue["key"]
-    flagged, theirs, reported = confirmed_split(check, key) if check else ([], [], [])
+    flagged, theirs, reported = confirmed_split(check, key)
     links = {}                     # the pairs' forced links: key -> (candidate, script-built reason)
     for pairs, reason in ((flagged, DUP_RELATED), (theirs, DUP_ORIGINAL_OF), (reported, DUP_REPORTED_RELATED)):
         for p in pairs:
@@ -2054,7 +2065,7 @@ def apply_full(issue, r, cands, run, rec):
         rec["next_step"] = "Reject"
     picks = [x for x in picks if x[0]["key"] not in links] + [x for k, x in links.items() if k not in issue["related"]]
     force = {k: related_lines([x], ())[0] for k, x in links.items()}
-    dup = dup_block(check, issue["key"]) if check else ""
+    dup = dup_block(check, issue["key"])
     outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
     note = OUTSIDE_IDEA_NOTE if outside_idea else ""
     status = issue["status"] or BACKLOG            # the Status after this run; ensure_item fills an empty one
@@ -2094,7 +2105,7 @@ def apply_full(issue, r, cands, run, rec):
     marking = flagged and (lambda: mark_duplicate(issue, flagged[0]["original"]["key"], run, changes))
     changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None)
     run.threads.pop(key, None)                     # a later check in this run reads the new record
-    if check and not run.dry:                      # the new record flags this issue or no longer does
+    if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]
         if flagged:
             flags[key] = [p["original"]["key"] for p in flagged]
@@ -2102,7 +2113,7 @@ def apply_full(issue, r, cands, run, rec):
             flags.pop(key, None)
     # this issue's writes are done; a failure on the other issue must not undo its bookkeeping
     flagged_all = flag_others(key, theirs, run, changes)
-    if check:                      # a record that says "Not checked", or a pair left unflagged, leaves it due (C16)
+    if DUPLICATE_CHECK:            # a record that says "Not checked", or a pair left unflagged, leaves it due (C16)
         dup_mark(run, key, not check.problems and flagged_all)
     return changes + chat                          # the judge's words for the chat line only, never the record
 
@@ -2210,7 +2221,7 @@ def check_only(issue, cands, complete, run):
 def dup_due(s, state):
     """Whether the backfill owes an issue summary (from list_index or load_issue) its duplicate check (39-R18): an
     open triaged leaf, not proposed for rejection, whose check never completed."""
-    return (s["open"] and wanted_mode(s, state) in (None, "relations") and s["next_step"] not in ("Reject", "Done")
+    return (triaged_leaf(s, state) and s["next_step"] not in ("Reject", "Done")
             and s["key"] not in state["dup_checked"])
 
 
@@ -2527,7 +2538,7 @@ def ripe(triggers, entry):
 def wants_priority(s, run):
     """Priority mode for an issue summary (from list_index or load_issue): an open triaged leaf, not proposed for
     rejection, whose Priority is empty or has a ripe re-evaluation trigger."""
-    return (s["open"] and wanted_mode(s, run.state) in (None, "relations") and s["next_step"] != "Reject"
+    return (triaged_leaf(s, run.state) and s["next_step"] != "Reject"
             and (s["priority"] is None
                  or ripe(run.triggers.get(s["key"], {}), run.state["priority"]["issues"].get(s["key"], {}))))
 
@@ -2586,9 +2597,9 @@ def detect_changes(run, milestones):
         except RuntimeError as e:
             log(f"{key}: loading it for change detection failed: {e}")
             continue
-        before = entry["print"]
+        before, after = entry["print"], fingerprint(issue)
+        changed = {t: what for t, what in ISSUE_TRIGGERS.items() if after[t] != before[t]}
         remember(run.state, issue)
-        changed = {t: what for t, what in ISSUE_TRIGGERS.items() if entry["print"][t] != before[t]}
         entry["due"].update(changed)
         if changed:
             log(f"{key}: Priority re-evaluation due: {', '.join(changed)}")
@@ -2599,7 +2610,7 @@ def take_baselines(run):
     BASELINES_PER_RUN a round and within the run budget, so a deploy or a lost state.json spreads over rounds."""
     issues = run.state["priority"]["issues"]
     new = [s for k, s in run.index.items()
-           if s["open"] and wanted_mode(s, run.state) in (None, "relations") and "print" not in issues.get(k, {})]
+           if triaged_leaf(s, run.state) and "print" not in issues.get(k, {})]
     for s in new[:BASELINES_PER_RUN]:
         if time.time() > DEADLINE - MODEL_TIMEOUT_S:
             break
@@ -2866,9 +2877,6 @@ def main():
     spent = prev if isinstance(prev, dict) else {"all": 0.0, "outside": 0.0}
     state["spend"] = {today: spent}
 
-    def persist():
-        run.save()
-
     def outage(err, stage):
         log(f"{stage}: outage: {err}")
         outages.append((stage, err))
@@ -2882,7 +2890,7 @@ def main():
                                f"Last error: {plain(err, 300)}")
         else:
             state["outage_runs"] = 0
-        persist()
+        run.save()
         if report or notices:
             print(f"Issue triage ({MODEL} {EFFORT}{', DRY RUN' if args.dry_run else ''}): {len(report)} issues")
             print("\n".join(report + notices))
@@ -2917,7 +2925,7 @@ def main():
         run.index = index
         if not args.only:
             run_umbrellas(index, args.dry_run, report, notices, state)
-            persist()
+            run.save()
             detect_changes(run, milestones)
             observe_flags(run)         # its cache changes are saved with the round; a repeat finds nothing to record
         run.triggers.update((k, dict(e["due"])) for k, e in state["priority"]["issues"].items() if e["due"])
@@ -3046,7 +3054,7 @@ def main():
                 remember(state, issue, evaluated=True)      # the issue as the model saw it
             if changes:
                 report.append(f"{key} [{mode}] {plain(fresh['title'])}: {'; '.join(changes)}")
-        persist()
+        run.save()
 
     for w in merge_only:
         issue = w["issue"]
@@ -3086,7 +3094,7 @@ def main():
                     pending = [(mode, [w], batch_dir) for w in batch] + pending
                 else:
                     count_fail(state, keys_[0], err, notices)
-                    persist()
+                    run.save()
     if dup_keys and not stop:
         run_duplicates(run, dup_keys, bool(args.only), mirrored)
     log(f"done: {len(report)} reported")
