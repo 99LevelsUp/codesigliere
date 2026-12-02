@@ -10,8 +10,9 @@ Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
              Status = its least advanced sub-issue (Needs decision first), Priority = the most urgent
              of its open sub-issues (kept when none has one), Next step empty. When all sub-issues
              are done it stays In progress until the final check of the whole.
-  full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Next
-             step, issue type, labels, related issues, the triage comment and an estimate-history row.
+  full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Priority (set
+             when empty, changed only for a re-evaluation trigger that fired), Next step, issue type, labels,
+             related issues, the triage comment and an estimate-history row.
   closed     closed issue whose Next step is not Done: a separate closing record (summary, outcome,
              type, related issues), Next step = Done.
   relations  open issue with Estimate and Next step whose related issues were not checked completely:
@@ -47,6 +48,9 @@ ISSUE_TYPES = ("Bug", "Feature", "Task")
 # Priority levels, most urgent first: now, next, later, doubtful. A board option belongs to the level its name
 # starts with ("P2 next"); the script reads and writes levels, and the boards keep their names.
 PRIORITIES = ("P1", "P2", "P3", "P4")
+# what a Priority from triage rests on, in this order (an earlier basis wins), with the record's words for each
+PRIORITY_BASES = {"owner": "the owner's words", "strategy": "the strategy", "nature": "the nature of the issue"}
+OUTSIDE_TOP_PRIORITY = "P2"     # the most urgent Priority triage gives a thread with outside authors in Needs decision
 # project fields the script needs, with the options it writes (None: not a single-select field; Priority: one
 # option per level, checked by discover)
 REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
@@ -549,7 +553,9 @@ def describe_comment(c):
     return f"--- comment by {who} on {c['createdAt'][:10]}:\n{defang(c['body'])}"
 
 
-def write_context(issue, cands, batch_dir):
+def write_context(issue, cands, batch_dir, triggers=None):
+    """The issue's context file in batch_dir; returns its name. triggers ({id: what changed}) are the Priority
+    re-evaluation triggers that fired, in the script's own words: they stand before the untrusted fence."""
     gitlog = run(["git", "-C", os.path.join(MIRRORS, issue["repo"]), "log", "--oneline", "-n", "60",
                   "--extended-regexp", f"--grep=#{issue['number']}([^0-9]|$)"])
     comments = "\n\n".join(describe_comment(c) for c in issue["comments"]) or "(no comments)"
@@ -563,9 +569,11 @@ def write_context(issue, cands, batch_dir):
         lines.append(f"- {k} [{c['state']}] ({', '.join(sorted(c['found_by']))}) {defang(c['title'])} {text}")
     source = "owner/collaborators only" if issue["trusted"] else "INCLUDES OUTSIDE CONTRIBUTORS"
     state = "open" if issue["open"] else f"closed ({issue['reason']}, {str(issue['closed_at'])[:10]})"
+    fired = "".join(f"\n- {k}: {what}" for k, what in (triggers or {}).items()) or " none"
     text = f"""# {issue['key']}
 State: {state}; author: {issue['author']}; thread: {source}
 Project status: {issue['status'] or 'none'}; type: {issue['type'] or 'none'}; milestone: {issue['milestone'] or 'none'}
+Priority: {issue['priority'] or 'none'}; re-evaluation triggers that fired:{fired}
 Labels: {', '.join(issue['labels']) or 'none'}
 Parent issue: {parent}
 Sub-issues:
@@ -636,6 +644,7 @@ RECORD = """The result is also written to the issue as the triage record. The NE
 - prior_decisions: decisions already recorded in the body or comments, each as one line naming who made it (only the owner, {owner}, can decide) and where.
 - estimate_basis: what the minutes consist of (main cost drivers, assumptions, what could make it much bigger or smaller).
 - type_reason, labels_reason, next_step_reason: the justification of each value.
+- priority_reason: what decided the priority (the owner's words, which strategic decision, or which property of the issue); for a change, also what changed and why that moves the rank.
 - alternatives: the other next steps (and types if close) that were possible, each with why it fits worse.
 - problems: when there is more than one problem, one line per separate problem, in a sensible order, noting dependencies ("needs X first").
 - related: see the related-issues rules.
@@ -666,6 +675,23 @@ def mirror_dirs(project):
     return [os.path.join(MIRRORS, r) for r in project.repos]
 
 
+def strategy_files(project):
+    """The STRATEGY.md files of the project's repositories, as their mirrors hold them."""
+    return [path for path in (os.path.join(d, "STRATEGY.md") for d in mirror_dirs(project)) if os.path.isfile(path)]
+
+
+def priority_rules(project):
+    """The Priority rules of the prompt: the bases in their order, whose words count, the strategy files, and that
+    a current value stays unless a fired trigger changes the rank."""
+    owner, files = project.owner, ", ".join(strategy_files(project)) or "none yet, so this basis does not apply"
+    return f"""Priority (P1 now, P2 next, P3 later, P4 doubtful), exactly one per issue: how soon it should be worked on compared with the project's other open issues. Its basis, in this order (an earlier basis wins over a later one):
+- owner: urgency that the owner, {owner}, wrote into the issue ("urgent", "not urgent" and the like): in the body when {owner} is its author, or in a comment by {owner}. A comment of an earlier automated step never counts, not even one that relays the owner's answer, and neither does text by collaborators or outside authors.
+- strategy: the project's STRATEGY.md files ({files}): the order of goals and milestones written there, and the milestone the issue is in.
+- nature: when neither decides it, the nature of the issue: a bug that hurts in use, work that blocks other issues and security come before nice-to-have ideas.
+priority_basis is the basis that decided; priority_reason says what exactly decided it.
+The issue's file states its current Priority and the re-evaluation triggers that fired. A current Priority stays unless one of those triggers changes the issue's rank: then put that trigger's id in priority_trigger and say in priority_reason what changed and why that moves the rank. Otherwise leave priority_trigger empty; an edit that does not change the meaning changes nothing. For Reject, give the priority the issue would have; it is not set."""
+
+
 def prompt_head(batch):
     lst = "\n".join(f"- {w['issue']['key']}: read ./{w['context']}" for w in batch)
     repos = ", ".join(mirror_dirs(batch_project(batch)))
@@ -677,8 +703,9 @@ def prompt_head(batch):
 def prompt_full(batch):
     project = batch_project(batch)
     return (f"You are triaging {len(batch)} GitHub issues of the owner {project.owner}. {prompt_head(batch)}"
-            f"1) {EFFORT_RULES}\n\n2) Classification and next step:\n{rules(project)}\n\n3) {RELATED_RULES}\n\n"
-            f"4) Triage record:\n{RECORD.format(owner=project.owner)}\n\n"
+            f"1) {EFFORT_RULES}\n\n2) Classification and next step:\n{rules(project)}\n\n"
+            f"3) {priority_rules(project)}\n\n4) {RELATED_RULES}\n\n"
+            f"5) Triage record:\n{RECORD.format(owner=project.owner)}\n\n"
             "Return exactly one entry per listed issue with all fields of the schema (empty lists where nothing applies).")
 
 
@@ -710,6 +737,9 @@ FIELDS_FULL = {**_KEY, "summary": _S, "current_state": _S, "prior_decisions": _A
                "minutes": {"type": "integer", "minimum": MIN_MINUTES, "maximum": MAX_MINUTES}, "estimate_basis": _S,
                "type": _TYPE, "type_reason": _S, "labels_add": _A, "labels_remove": _A, "labels_reason": _S,
                "next_step": {"type": "string", "enum": list(OPEN_STEPS)}, "next_step_reason": _S,
+               "priority": {"type": "string", "enum": list(PRIORITIES)},
+               "priority_basis": {"type": "string", "enum": list(PRIORITY_BASES)}, "priority_trigger": _S,
+               "priority_reason": _S,
                "alternatives": {"type": "array", "items": {"type": "object", "properties": {
                    "option": _S, "why_not": _S}, "required": ["option", "why_not"]}},
                "problem_count": {"type": "integer"}, "problems": _A,
@@ -877,7 +907,7 @@ def finish_body(parts):
     return body[:60000]
 
 
-def render_full(issue, r, labels_now, changes, related, note):
+def render_full(issue, r, labels_now, changes, related, note, priority_rows=()):
     alts = bullets([f"**{neutralise(a['option'], 80)}**: {neutralise(a['why_not'], 600)}"
                     for a in r["alternatives"][:10]])
     return finish_body(header("Triage", issue["trusted"], note) + [
@@ -886,11 +916,11 @@ def render_full(issue, r, labels_now, changes, related, note):
         "### Decisions already recorded (as read by the model; check them in the issue)",
         bullets(neutralise_list(r["prior_decisions"])),
         "### Decisions of this triage",
-        "| | Value | Why |\n|---|---|---|\n"
-        f"| Next step | **{r['next_step']}** | {cell(r['next_step_reason'])} |\n"
-        f"| Estimate | {r['minutes']} min | {cell(r['estimate_basis'])} |\n"
-        f"| Type | {r['type']} | {cell(r['type_reason'])} |\n"
-        f"| Labels | {', '.join(labels_now) or 'none'} | {cell(r['labels_reason'])} |",
+        "\n".join(["| | Value | Why |", "|---|---|---|",
+                   f"| Next step | **{r['next_step']}** | {cell(r['next_step_reason'])} |",
+                   f"| Estimate | {r['minutes']} min | {cell(r['estimate_basis'])} |", *priority_rows,
+                   f"| Type | {r['type']} | {cell(r['type_reason'])} |",
+                   f"| Labels | {', '.join(labels_now) or 'none'} | {cell(r['labels_reason'])} |"]),
         "### Label contradictions (reported only; the owner decides)",
         bullets(label_contradictions(labels_now, r["type"], r["next_step"])),
         "### Alternatives", alts,
@@ -932,6 +962,32 @@ def priority_level(name):
     """The Priority level an option name starts with ("P2 next" -> "P2"), or None."""
     level = (name or "").split(maxsplit=1)[:1]
     return level[0] if level and level[0] in PRIORITIES else None
+
+
+def decide_priority(current, r, triggers, trusted, status, next_step, names):
+    """The Priority after a model's evaluation, as (level to write or None, rows of the record's Decisions table,
+    change for the report or None). current is the issue's level, triggers ({id: what changed}) fired for it, status
+    is its Status after this run's writes, names maps the levels to the board's options. An empty Priority is
+    filled; a value changes only when the model names a trigger that fired. A thread with outside authors gets at
+    most OUTSIDE_TOP_PRIORITY while it waits in Needs decision, and Reject sets nothing: the owner decides it."""
+    if next_step == "Reject":
+        return None, [f"| Priority | {names.get(current, 'none')} | not set: the owner decides the rejection |"], None
+    level, basis = r["priority"], PRIORITY_BASES[r["priority_basis"]]
+    why = f"{basis}: {cell(r['priority_reason'])}"
+    if not trusted and status == NEEDS_DECISION and PRIORITIES.index(level) < PRIORITIES.index(OUTSIDE_TOP_PRIORITY):
+        level = OUTSIDE_TOP_PRIORITY
+        why += f" (capped at {names[level]}: the thread includes outside authors and waits for the owner)"
+    row = f"| Priority | **{names[level]}** | {why} |"
+    if current is None:
+        return level, [row], f"Priority none->{names[level]} ({basis})"
+    if level == current:
+        return None, [row], None
+    trigger = r["priority_trigger"]
+    if isinstance(trigger, str) and trigger in triggers:
+        changed = f"| Priority change | {names[current]}->{names[level]} | {trigger}: {cell(triggers[trigger])} |"
+        return level, [row, changed], f"Priority {names[current]}->{names[level]} (trigger {trigger})"
+    return None, [f"| Priority | **{names[current]}** | kept: no re-evaluation trigger that fired was named; triage "
+                  f"proposed {names[level]}, {why} |"], None
 
 
 def plain(text, limit=60):
@@ -1164,10 +1220,19 @@ def apply_full(issue, r, cands, run, rec):
     earlier = earlier_related(find_comment(issue, TRIAGE_MARK)) or ""     # a re-triage keeps the earlier lines
     outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
     note = OUTSIDE_IDEA_NOTE if outside_idea else ""
+    status = issue["status"] or BACKLOG            # the Status after this run; ensure_item fills an empty one
+    if status == BACKLOG and r["next_step"] == "Reject":
+        status = REJECT_PROPOSED
+    elif status == BACKLOG and outside_idea:
+        status = NEEDS_DECISION
+    priority, priority_rows, priority_change = decide_priority(
+        issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"], status, r["next_step"],
+        proj(issue).priorities)
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
-    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run), note)   # fails before any write
+    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run), note,
+                priority_rows)                     # fails before any write
     changes, dry = [], run.dry
     ensure_item(issue, dry, BACKLOG, changes)
     set_type(issue, r, dry, changes)
@@ -1175,17 +1240,17 @@ def apply_full(issue, r, cands, run, rec):
     if missing:
         changes.append(f"label missing in the repository, not added: {', '.join(missing)}")
     linked = link_related(issue, picks, run, changes)
-    if issue["status"] == BACKLOG and r["next_step"] == "Reject":
-        set_status(issue, REJECT_PROPOSED, dry, changes)
-    elif issue["status"] == BACKLOG and outside_idea:
-        set_status(issue, NEEDS_DECISION, dry, changes, " (outside idea, owner approves first)")
-    changes += [f"Estimate={r['minutes']}", f"Next step={r['next_step']}"]
-    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run), note)
+    if status != issue["status"]:
+        set_status(issue, status, dry, changes, " (outside idea, owner approves first)" if outside_idea else "")
+    changes += [c for c in (f"Estimate={r['minutes']}", priority_change, f"Next step={r['next_step']}") if c]
+    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run), note,
+                       priority_rows)
     if not dry:
         step = "Triage" if issue["estimate"] is None else "Triage (again)"
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
-    return publish(issue, TRIAGE_MARK, body, rec, changes, run,
-                   [("Estimate", {"number": r["minutes"]}), ("Next step", {"option": r["next_step"]})])
+    priority_field = [("Priority", {"option": priority})] if priority else []
+    final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
+    return publish(issue, TRIAGE_MARK, body, rec, changes, run, final)
 
 
 def apply_relations(issue, r, cands, run, rec):
@@ -1239,6 +1304,8 @@ def validate(mode, r):
     if mode == "full":
         if r.get("next_step") not in OPEN_STEPS:
             raise RuntimeError(f"invalid next step from the model: {r.get('next_step')}")
+        if r.get("priority") not in PRIORITIES or r.get("priority_basis") not in PRIORITY_BASES:
+            raise RuntimeError(f"invalid priority from the model: {r.get('priority')} ({r.get('priority_basis')})")
         r["minutes"] = max(MIN_MINUTES, min(MAX_MINUTES, int(r["minutes"])))
 
 
@@ -1367,7 +1434,8 @@ def save_state(state):
 
 class Run:
     """What one round shares with the functions that apply a result: state, the dry flag, an immediate save,
-    the day's spend and its limit check, the index of all issues, and the report and notice lists."""
+    the day's spend and its limit check, the index of all issues, the report and notice lists, and the Priority
+    re-evaluation triggers that fired, by issue key ({trigger id: what changed, in the script's own words})."""
 
     def __init__(self, state, dry, index=None, report=None, notices=None, spend=None, over_limit=None):
         self.state, self.dry = state, dry
@@ -1375,6 +1443,7 @@ class Run:
         self.report = [] if report is None else report
         self.notices = [] if notices is None else notices
         self.spend, self.over_limit = spend, over_limit
+        self.triggers = {}
 
     def save(self):
         """state.json now, atomically; a dry run saves nothing."""
@@ -1438,9 +1507,9 @@ def configure(path, state, notices):
         raise ConfigError("no configured project can run")
 
 
-def make_batches(work):
+def make_batches(work, triggers):
     """One mode and one project per batch; outside threads alone; each batch directory holds only its own
-    context files."""
+    context files, which name the Priority re-evaluation triggers (by issue key) that fired."""
     shutil.rmtree(CONTEXT, ignore_errors=True)
     groups = []
     for mode, m in MODES.items():
@@ -1454,7 +1523,7 @@ def make_batches(work):
         batch_dir = os.path.join(CONTEXT, f"batch-{i}")
         os.makedirs(batch_dir)
         for w in group:
-            w["context"] = write_context(w["issue"], w["cands"], batch_dir)
+            w["context"] = write_context(w["issue"], w["cands"], batch_dir, triggers.get(w["issue"]["key"]))
         batches.append((mode, group, batch_dir))
     return batches
 
@@ -1595,7 +1664,7 @@ def main():
         outage(e, "loading issues")
         return finish()
 
-    batches = make_batches(work)
+    batches = make_batches(work, run.triggers)
     if batches:
         log(f"model work: {len(work)} issues in {len(batches)} batches (dry={args.dry_run})")
 

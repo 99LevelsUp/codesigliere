@@ -1,5 +1,7 @@
 """Tests of Priority in the triage script: a required field of every configured project, read with the other
-fields as its level (P1-P4), and derived for umbrellas from their open sub-issues without a model.
+fields as its level (P1-P4), derived for umbrellas from their open sub-issues without a model, and set by full
+triage: filled when empty, changed only for a re-evaluation trigger that fired, capped for an outside thread that
+waits for the owner, never set on Reject.
 
 Standard library only: python3 -m unittest discover -s tests
 """
@@ -15,6 +17,9 @@ from test_triage_config import PRIORITY, board, fake_gql, node, project
 from test_triage_rounds import RoundTest
 
 t = harness.t
+R = harness.full_result
+NAMES = dict(zip(t.PRIORITIES, PRIORITY))      # level -> the board's option name, as discovery reads it
+FENCE = "===== BEGIN UNTRUSTED TEXT"
 
 
 class PriorityIsRequired(unittest.TestCase):
@@ -181,6 +186,233 @@ class UmbrellaRound(RoundTest):
         self.assertEqual(r.writes, [])
         self.assertIn("Priority P4 doubtful->P2 next", r.report)
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P4 doubtful")
+
+
+def evaluated(priority="P2", basis="strategy", trigger="", reason="Milestone M1 comes first in the strategy.", **kw):
+    """A full-mode result of the model with these priority fields."""
+    return R(priority=priority, priority_basis=basis, priority_trigger=trigger, priority_reason=reason, **kw)
+
+
+def decide(current=None, triggers=None, trusted=True, status="Backlog", next_step="Brainstorm", **fields):
+    return t.decide_priority(current, evaluated(**fields), triggers or {}, trusted, status, next_step, NAMES)
+
+
+class DecidePriority(unittest.TestCase):
+    """Fill when empty; change only for a trigger that fired and that the model names; an outside thread waiting
+    in Needs decision gets at most P2; Reject sets nothing."""
+
+    def test_an_empty_priority_is_filled_and_the_row_names_the_basis(self):
+        self.assertEqual(decide(priority="P2", basis="strategy"), (
+            "P2", ["| Priority | **P2 next** | the strategy: Milestone M1 comes first in the strategy. |"],
+            "Priority none->P2 next (the strategy)"))
+        for basis, words in (("owner", "the owner's words"), ("nature", "the nature of the issue")):
+            with self.subTest(basis=basis):
+                _, rows, change = decide(basis=basis, reason="r")
+                self.assertEqual((rows, change), ([f"| Priority | **P2 next** | {words}: r |"],
+                                                  f"Priority none->P2 next ({words})"))
+
+    def test_a_value_is_kept_without_a_trigger(self):
+        value, rows, change = decide("P3", priority="P1", basis="owner", reason="The owner wrote 'urgent'.")
+        self.assertEqual((value, change), (None, None))
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].startswith("| Priority | **P3 later** | kept: "), rows[0])
+        self.assertIn("P1 now", rows[0])                     # what triage proposed instead
+
+    def test_a_named_trigger_that_fired_changes_the_value(self):
+        value, rows, change = decide("P3", {"T1": "STRATEGY.md changed"}, priority="P1", trigger="T1")
+        self.assertEqual(value, "P1")
+        self.assertEqual(rows, ["| Priority | **P1 now** | the strategy: Milestone M1 comes first in the strategy. |",
+                                "| Priority change | P3 later->P1 now | T1: STRATEGY.md changed |"])
+        self.assertEqual(change, "Priority P3 later->P1 now (trigger T1)")
+
+    def test_a_trigger_that_did_not_fire_changes_nothing(self):
+        for fired_, named in (({}, "T1"), ({"T2": "the body changed"}, "T1"), ({"T1": "x"}, ""),
+                              ({"T1": "x"}, ["T1"])):
+            with self.subTest(fired=fired_, named=named):
+                value, rows, change = decide("P3", fired_, priority="P1", trigger=named)
+                self.assertEqual((value, change), (None, None))
+                self.assertTrue(rows[0].startswith("| Priority | **P3 later** | kept: "), rows[0])
+
+    def test_the_same_value_writes_nothing(self):
+        self.assertEqual(decide("P2", {"T1": "x"}, priority="P2", trigger="T1"), (
+            None, ["| Priority | **P2 next** | the strategy: Milestone M1 comes first in the strategy. |"], None))
+
+    def test_an_outside_thread_waiting_for_the_owner_gets_at_most_p2(self):
+        value, rows, change = decide(trusted=False, status="Needs decision", priority="P1")
+        self.assertEqual((value, change), ("P2", "Priority none->P2 next (the strategy)"))
+        self.assertIn("capped at P2 next", rows[0])
+        value, rows, _ = decide("P4", {"T1": "x"}, trusted=False, status="Needs decision", priority="P1", trigger="T1")
+        self.assertEqual(value, "P2")
+        self.assertIn("| Priority change | P4 doubtful->P2 next |", rows[1])
+        for kw, want in ((dict(trusted=False, status="Needs decision", priority="P3"), "P3"),
+                         (dict(trusted=True, status="Needs decision", priority="P1"), "P1"),
+                         (dict(trusted=False, status="Backlog", priority="P1"), "P1")):
+            with self.subTest(**kw):
+                self.assertEqual(decide(**kw)[0], want)
+
+    def test_the_cap_bounds_what_triage_writes_not_a_value_it_keeps(self):
+        value, rows, _ = decide("P1", trusted=False, status="Needs decision", priority="P1")
+        self.assertIsNone(value)
+        self.assertTrue(rows[0].startswith("| Priority | **P1 now** | kept: "), rows[0])
+
+    def test_reject_sets_nothing(self):
+        for current, shown in ((None, "none"), ("P3", "P3 later")):
+            with self.subTest(current=current):
+                self.assertEqual(decide(current, {"T1": "x"}, next_step="Reject", priority="P1", trigger="T1"), (
+                    None, [f"| Priority | {shown} | not set: the owner decides the rejection |"], None))
+
+
+class ValidatePriority(unittest.TestCase):
+    def test_priority_and_basis_must_be_known_values(self):
+        t.validate("full", evaluated())
+        for fields in ({"priority": "P0"}, {"priority": "p1"}, {"priority": "P2 next"}, {"priority": None},
+                       {"priority_basis": "gut feeling"}, {"priority_basis": ""}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "invalid priority"):
+                t.validate("full", R(**fields))
+
+
+class PriorityPrompt(unittest.TestCase):
+    """The full prompt's priority block: the bases in their order, the project's owner and the STRATEGY.md files
+    that the mirrors hold."""
+
+    def setUp(self):
+        harness.fresh_data()
+        self.addCleanup(harness.fresh_data)
+        harness.reset()
+        t.use_projects([t.Project("q", 1, {"a": {}, "b": {}})])
+        self.addCleanup(t.use_projects, [])
+
+    def text(self):
+        return t.prompt_full([{"issue": {"repo": "a", "key": "a#1", "title": "t", "trusted": True},
+                               "context": "a-1.md"}])
+
+    def test_the_bases_in_their_order(self):
+        text = self.text()
+        at = [text.index(f"\n- {basis}: ") for basis in t.PRIORITY_BASES]
+        self.assertEqual(at, sorted(at))
+        self.assertEqual(list(t.PRIORITY_BASES), ["owner", "strategy", "nature"])
+        self.assertIn("the owner, q, wrote", text)
+        self.assertIn("not even one that relays the owner's answer", text)
+
+    def test_the_strategy_files_are_the_ones_in_the_mirrors(self):
+        files = re.compile(re.escape(t.MIRRORS) + r"\S*STRATEGY\.md")
+        self.assertEqual(files.findall(self.text()), [])
+        path = os.path.join(t.MIRRORS, "b", "STRATEGY.md")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("# Strategy\n")
+        self.assertEqual(files.findall(self.text()), [path])
+
+
+def fired(triggers):
+    """main() with these re-evaluation triggers fired ({issue key: {trigger id: what changed}}), standing in for
+    change detection."""
+    class Fired(t.Run):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.triggers.update(triggers)
+    return mock.patch.object(t, "Run", Fired)
+
+
+class FullTriagePriority(RoundTest):
+    """Whole full-mode rounds: what reaches the board, the record, the ledger and the report."""
+
+    def waiting(self, **fields):
+        """An issue on the board that full triage takes (no Estimate or Next step), with these fields."""
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
+                          fields={"Status": "Backlog", "Product": "P", **fields})
+
+    def record(self):
+        return self.gh.comment("a#1", t.TRIAGE_MARK)
+
+    def field_writes(self, r):
+        return [w[2:] for w in r.writes if w[:2] == ("field", "a#1")]
+
+    def changed(self, r, change):
+        self.assertIn(change, r.ledger[0]["changes"])
+        self.assertIn(change, next(x for x in r.report.splitlines() if x.startswith("a#1 [full]")))
+
+    def test_an_empty_priority_is_written_before_next_step(self):
+        self.waiting()
+        self.model.results["a#1"] = evaluated(priority="P2", basis="strategy")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r),
+                         [("Estimate", 60), ("Priority", "P2 next"), ("Next step", "Brainstorm")])
+        self.assertIn("| Priority | **P2 next** | the strategy: Milestone M1 comes first in the strategy. |",
+                      self.record())
+        self.changed(r, "Priority none->P2 next (the strategy)")
+
+    def test_a_value_is_kept_without_a_trigger(self):
+        self.waiting(Priority="P3 later")
+        self.model.results["a#1"] = evaluated(priority="P1", basis="owner", trigger="T1")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r), [("Estimate", 60), ("Next step", "Brainstorm")])
+        self.assertIn("| Priority | **P3 later** | kept: ", self.record())
+        self.assertNotIn("Priority", r.report + json.dumps(r.ledger[0]["changes"]))
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+
+    def test_a_named_trigger_that_fired_changes_the_value(self):
+        self.waiting(Priority="P3 later")
+        self.model.results["a#1"] = evaluated(priority="P1", basis="owner", trigger="T1")
+        with fired({"a#1": {"T1": "STRATEGY.md changed"}}):
+            r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r),
+                         [("Estimate", 60), ("Priority", "P1 now"), ("Next step", "Brainstorm")])
+        self.assertIn("| Priority change | P3 later->P1 now | T1: STRATEGY.md changed |", self.record())
+        self.changed(r, "Priority P3 later->P1 now (trigger T1)")
+
+    def test_a_trigger_of_another_issue_changes_nothing(self):
+        self.waiting(Priority="P3 later")
+        self.model.results["a#1"] = evaluated(priority="P1", trigger="T1")
+        with fired({"a#1": {"T2": "the body changed"}, "a#5": {"T1": "STRATEGY.md changed"}}):
+            r = harness.run_round(self.gh, self.model)
+        self.assertNotIn("Priority", [w[0] for w in self.field_writes(r)])
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+
+    def test_an_outside_thread_in_needs_decision_gets_at_most_p2(self):
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
+                          fields={"Status": "Needs decision", "Product": "P"},
+                          comments=[harness.comment("Please hurry.", author="stranger", association="NONE")])
+        self.model.results["a#1"] = evaluated(priority="P1", basis="nature")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r),
+                         [("Estimate", 60), ("Priority", "P2 next"), ("Next step", "Brainstorm")])
+        self.assertIn("capped at P2 next", self.record())
+
+    def test_reject_writes_no_priority_and_keeps_the_value(self):
+        self.waiting(Priority="P3 later")
+        self.model.results["a#1"] = evaluated(next_step="Reject", priority="P1", trigger="T1")
+        with fired({"a#1": {"T1": "STRATEGY.md changed"}}):
+            r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r),
+                         [("Status", "Reject proposed"), ("Estimate", 60), ("Next step", "Reject")])
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+        self.assertIn("| Priority | P3 later | not set: the owner decides the rejection |", self.record())
+        self.assertNotIn("Priority", r.report + json.dumps(r.ledger[0]["changes"]))
+
+    def test_an_invalid_priority_counts_the_issue_as_failed(self):
+        self.waiting()
+        self.model.results["a#1"] = evaluated(priority="P0")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(set(r.writes), {("state",)})
+        self.assertEqual(r.state["fails"]["a#1"]["count"], 1)
+        self.assertIn("invalid priority", r.state["fails"]["a#1"]["error"])
+
+    def test_the_context_states_the_priority_and_the_fired_triggers_before_the_fence(self):
+        self.waiting(Priority="P3 later")
+        self.model.results["a#1"] = evaluated()
+        with fired({"a#1": {"T1": "STRATEGY.md changed", "T2": "the milestone changed"}}):
+            harness.run_round(self.gh, self.model)
+        head = self.model.calls[0]["context"]["a-1.md"].split(FENCE)[0]
+        self.assertIn("\nPriority: P3; re-evaluation triggers that fired:\n- T1: STRATEGY.md changed\n"
+                      "- T2: the milestone changed\n", head)
+
+    def test_the_context_says_when_none_fired(self):
+        self.waiting()
+        self.model.results["a#1"] = evaluated()
+        harness.run_round(self.gh, self.model)
+        head = self.model.calls[0]["context"]["a-1.md"].split(FENCE)[0]
+        self.assertIn("\nPriority: none; re-evaluation triggers that fired: none\n", head)
 
 
 if __name__ == "__main__":

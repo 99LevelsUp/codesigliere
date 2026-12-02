@@ -34,7 +34,7 @@ def secrets():
 def issue_for_context(**kw):
     issue = dict(key="a#7", repo="a", number=7, title="t", body="", comments=[], subs=[], parent=None,
                  related=set(), trusted=False, open=True, reason=None, closed_at=None, author="x", status=None,
-                 type=None, milestone=None, labels=[], related_complete=True, author_trusted=False)
+                 type=None, milestone=None, priority=None, labels=[], related_complete=True, author_trusted=False)
     issue.update(kw)
     return issue
 

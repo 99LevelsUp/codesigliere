@@ -119,8 +119,9 @@ def full_result(**kw):
     r = dict(summary="What the issue asks for.", current_state="Nothing exists yet.", prior_decisions=[],
              minutes=60, estimate_basis="One small change with tests.", type="Task", type_reason="Tooling.",
              labels_add=[], labels_remove=[], labels_reason="None needed.", next_step="Brainstorm",
-             next_step_reason="One concrete problem.", alternatives=[], problem_count=1, problems=[], related=[],
-             evidence=[], open_questions=[])
+             next_step_reason="One concrete problem.", priority="P3", priority_basis="nature", priority_trigger="",
+             priority_reason="Tooling that blocks no other issue.", alternatives=[], problem_count=1, problems=[],
+             related=[], evidence=[], open_questions=[])
     r.update(kw)
     return r
 

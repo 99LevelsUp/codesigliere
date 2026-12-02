@@ -26,7 +26,8 @@ class RoundTest(unittest.TestCase):
                           fields={"Status": "Done", "Product": "P", "Next step": "Done", "Estimate": 30})
 
     def new_issue_that_triage_rejects(self):
-        """A new trusted issue whose triage takes every write path of full mode (35-R3's order)."""
+        """A new trusted issue whose triage takes every write path of full mode except Priority, which Reject never
+        sets (35-R3's order)."""
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.")
         self.gh.search["a"] = [2]
         self.gh.git_log["a"] = ["abc1234 parser: first cut (#1)", "def5678 unrelated (#10)"]
@@ -56,6 +57,36 @@ class FullRound(RoundTest):
             ("field", "a#1", "Next step", "Reject"),            # last: marks the issue as triaged
             ("state",),                                         # after the batch
             ("state",),                                         # finish
+        ])
+
+    def test_write_order_with_a_priority(self):
+        """A new idea by an outside author takes the Priority path too: it moves to Needs decision, and its
+        Priority comes between Estimate and Next step, capped at P2 while it waits for the owner."""
+        self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", author="stranger",
+                          association="NONE")
+        self.gh.search["a"] = [2]
+        self.model.results["a#1"] = R(type="Feature", minutes=60, labels_add=["documentation"], priority="P1",
+                                      priority_basis="nature", related=[harness.pick("a", 2, "the same parser")])
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(r.code, 0)
+        self.assertEqual(r.writes, [
+            ("state",),
+            ("item", "a#1"),
+            ("field", "a#1", "Product", "P"),
+            ("field", "a#1", "Status", "Backlog"),
+            ("type", "a#1", "Feature"),
+            ("labels+", "a#1", ("documentation",)),
+            ("state",),
+            ("link", "a#1", "a#2"),
+            ("field", "a#1", "Status", "Needs decision"),       # the outside idea waits for the owner
+            ("comment+", "a#1", "estimates"),
+            ("comment+", "a#1", "triage"),
+            ("ledger", "a#1", "triage"),
+            ("field", "a#1", "Estimate", 60),
+            ("field", "a#1", "Priority", "P2 next"),            # the model's P1, capped
+            ("field", "a#1", "Next step", "Brainstorm"),        # still last
+            ("state",),
+            ("state",),
         ])
 
     def test_full_round_leaves_github_and_the_files_consistent(self):

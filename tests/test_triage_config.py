@@ -315,10 +315,12 @@ class Labels(unittest.TestCase):
              "next_step_reason": "x", "minutes": 60, "estimate_basis": "b", "type": "Feature", "type_reason": "t",
              "labels_add": ["good first issue", "security"], "labels_remove": [], "labels_reason": "l",
              "alternatives": [], "problem_count": 1, "problems": [], "evidence": [], "open_questions": [],
-             "related": []}
+             "related": [], "priority": "P3", "priority_basis": "nature", "priority_trigger": "",
+             "priority_reason": "p"}
         issue = {"repo": "a", "key": "a#1", "number": 1, "labels": [], "status": "Backlog", "item": "I",
                  "product": "x", "type": "Feature", "related": set(), "related_complete": True, "trusted": False,
-                 "author_trusted": False, "estimate": None, "title": "t"}
+                 "author_trusted": False, "estimate": None, "priority": None, "title": "t"}
+        t.proj("a").priorities = dict(zip(t.PRIORITIES, PRIORITY))      # as discovery reads the board
         with mock.patch.object(t, "repo_labels", lambda repo: {"good first issue", "security"}), \
                 mock.patch.object(t, "find_comment", lambda issue, mark: None):
             changes = t.apply_full(dict(issue), r, {}, t.Run({}, True), {})
@@ -404,8 +406,8 @@ class TwoProjects(unittest.TestCase):
         work = [{"mode": "full", "issue": {"repo": r, "key": t.issue_key(r, n), "trusted": True}, "cands": {}}
                 for r, n in (("a", 1), ("c", 2), ("b", 3))]
         with tempfile.TemporaryDirectory() as d, mock.patch.object(t, "CONTEXT", d), \
-                mock.patch.object(t, "write_context", lambda issue, cands, batch_dir: "f"):
-            batches = t.make_batches(work)
+                mock.patch.object(t, "write_context", lambda issue, cands, batch_dir, triggers: "f"):
+            batches = t.make_batches(work, {})
         self.assertEqual(sorted(sorted(w["issue"]["repo"] for w in b) for _, b, _ in batches), [["a", "b"], ["c"]])
 
     def test_candidates_stay_within_the_project(self):
