@@ -631,7 +631,7 @@ def find_candidates(issue):
         outside = association not in TRUSTED_AUTHORS
         c = cands.setdefault(key, dict(key=key, title=title, state=state.lower(), id=node_id, outside=outside,
                                        snippet="" if outside else snippet(body or ""),
-                                       body=body or "", found_by=set()))     # the body only for the judge
+                                       body=body or "", found_by=set()))
         c["found_by"].add(why)
 
     for repo in proj(issue).repos:
@@ -674,8 +674,7 @@ def find_candidates(issue):
 
 def brief_issue(key):
     """The issue behind key as a candidate of find_candidates (key, id, title, state in lower case, body, outside by
-    its author), or None when GitHub has no issue under that number. Every other failure raises, an outage included;
-    the duplicate check and the relations re-check share it, while the mention lookups keep their own code."""
+    its author), or None when GitHub has no issue under that number. Every other failure raises, an outage included."""
     repo, _, n = key.partition("#")
     try:
         b = gql(BRIEF_Q, owner=proj(repo).owner, repo=repo, n=int(n))["repository"]["issueOrPullRequest"]
@@ -2052,7 +2051,7 @@ def apply_full(issue, r, cands, run, rec):
     check = duplicate_check(issue, cands, run, found and found[1]) if DUPLICATE_CHECK else DupCheck()
     key = issue["key"]
     flagged, theirs, reported = confirmed_split(check, key)
-    links = {}                     # the pairs' forced links: key -> (candidate, script-built reason)
+    links = {}
     for pairs, reason in ((flagged, DUP_RELATED), (theirs, DUP_ORIGINAL_OF), (reported, DUP_REPORTED_RELATED)):
         for p in pairs:
             other = sides(p, key)[1]
@@ -2104,18 +2103,17 @@ def apply_full(issue, r, cands, run, rec):
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
     marking = flagged and (lambda: mark_duplicate(issue, flagged[0]["original"]["key"], run, changes))
     changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None)
-    run.threads.pop(key, None)                     # a later check in this run reads the new record
+    run.threads.pop(key, None)
     if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]
         if flagged:
             flags[key] = [p["original"]["key"] for p in flagged]
         else:
             flags.pop(key, None)
-    # this issue's writes are done; a failure on the other issue must not undo its bookkeeping
     flagged_all = flag_others(key, theirs, run, changes)
-    if DUPLICATE_CHECK:            # a record that says "Not checked", or a pair left unflagged, leaves it due (C16)
+    if DUPLICATE_CHECK:
         dup_mark(run, key, not check.problems and flagged_all)
-    return changes + chat                          # the judge's words for the chat line only, never the record
+    return changes + chat
 
 
 def flag_others(key, pairs, run, changes):
@@ -2417,7 +2415,7 @@ def umbrella_plan(index):
                         total += c["estimate"]
                 if not c["open"]:
                     status = DONE
-                elif priority:                     # a level: project_fields reads nothing else
+                elif priority:
                     urgent.append(PRIORITIES.index(priority))
                 counted += 1
                 ranks.append(UMBRELLA_RANK.get(status, UMBRELLA_RANK[BACKLOG]))
