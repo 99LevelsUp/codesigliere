@@ -1120,5 +1120,300 @@ class Rejection(DuplicateTest):
         self.assertIn(t.CHECK_DOWN, self.block())
 
 
+class Backfill(DuplicateTest):
+    """Issues triaged before the check get it once, a few per round after the other work (39-R18), and full triage
+    marks the issues its own check completed; --only repo#N --mode duplicates runs the check for one issue regardless
+    of the mark (39-R19). Here a#10 does not exist; each issue's search finds what finds lists under its number."""
+
+    def setUp(self):
+        super().setUp()
+        del self.gh.issues["a#10"]
+        self.finds = {}
+        self.gh.search["a"] = lambda text: self.finds.get(int((re.findall(r"\d+", text) or ["0"])[-1]), [])
+        self.checks = []
+        real = t.duplicate_check
+
+        def spy(issue, *a, **k):
+            self.checks.append(issue["key"])
+            return real(issue, *a, **k)
+        patch = mock.patch.object(t, "duplicate_check", spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def triaged_with_record(self, n, comments=(), **fields):
+        self.other(n, comments=[harness.comment(record("")), *comments], fields=triaged(**fields))
+
+    def seed(self, checked=()):
+        """state.json with every issue's related-issue check done, so a round has no relations work, and the
+        duplicate check done for checked."""
+        state = {}
+        if os.path.exists(t.STATE):
+            with open(t.STATE) as f:
+                state = json.load(f)
+        state["relations_checked"] = {k: "2026-11-01T00:00:00+00:00" for k in self.gh.issues}
+        state.setdefault("dup_checked", {}).update((k, "2026-11-01T00:00:00+00:00") for k in checked)
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+
+    def backfill(self, *args):
+        self.checks.clear()
+        self.seed()
+        return harness.run_round(self.gh, self.model, *args, judge=self.judge)
+
+    def only(self, key, *args):
+        self.checks.clear()
+        return harness.run_round(self.gh, self.model, "--only", key, "--mode", "duplicates", *args, judge=self.judge)
+
+    def test_five_due_issues_three_are_checked_after_the_other_work_and_two_stay_due(self):
+        for n in (21, 22, 23, 24, 25):
+            self.triaged_with_record(n)
+        self.gh.add_issue("a", 30, title="Lexer drops tokens", body="The lexer drops tokens.")
+        self.model.results["a#30"] = R()
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#30", "a#21", "a#22", "a#23"])     # full triage first, then the backfill
+        self.assertEqual(sorted(r.state["dup_checked"]), ["a#21", "a#22", "a#23", "a#30"])
+        self.assertEqual([w for w in r.writes if w[0] != "state" and w[1] != "a#30"], [])
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#24", "a#25"])
+        self.assertEqual(len(r.state["dup_checked"]), 6)
+        self.backfill()
+        self.assertEqual(self.checks, [])
+
+    def test_the_backfill_flags_the_checked_issue_in_its_existing_record(self):
+        self.triaged_with_record(12)
+        self.triaged_with_record(21)
+        self.finds[21] = [12]
+        self.judge.verdicts[("a#12", "a#21")] = True
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#12", "a#21"])             # a#12's search finds nothing
+        self.assertEqual(self.block("a#21"), t.DUP_FLAGGED + "\n\n" + flag_line("a#12", "Parser issue 12") +
+                         "; reason: Compared both texts; adds: nothing")
+        self.assertEqual(self.section("a#21", "Alternatives"), "- **Brainstorm (the step before the flag; it applies "
+                                                               "if the owner rejects the flag)**: One concrete problem.")
+        self.assertEqual(self.gh.fields("a#21"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#12"), triaged())
+        self.assertIn(("link", "a#21", "a#12"), r.writes)
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(sorted(r.state["dup_checked"]), ["a#12", "a#21"])
+        self.assertEqual(r.state["dup_flags"], {"a#21": ["a#12"]})
+        self.assertIn("probable duplicate of " + t.ref("a#12"), self.chat(r, "a#21"))
+        self.finds[12] = [21]
+        self.gh.issue("a#12")["items"][self.gh.project_id]["fields"].pop("Next step")   # a reset: full triage
+        self.model.results["a#12"] = R()
+        self.backfill()
+        self.assertEqual(len(self.judge.calls), 1)                  # the pair is named in a#21's record
+
+    def test_the_older_issue_s_backfill_flags_the_newer_one(self):
+        self.triaged_with_record(12)
+        self.triaged_with_record(21)
+        self.finds[12] = [21]
+        self.judge.verdicts[("a#12", "a#21")] = True
+        r = self.backfill()
+        self.assertEqual(t.dup_named(self.gh.comment("a#21", t.TRIAGE_MARK)), {"a#12": False})
+        self.assertEqual(self.gh.fields("a#21")["Next step"], "Reject")
+        self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {})     # the original is not written
+        self.assertEqual(len(self.judge.calls), 1)
+        # a#21 is in Reject now, which its fresh load shows: no longer due, and it took no slot
+        self.assertEqual((self.checks, sorted(r.state["dup_checked"])), (["a#12"], ["a#12"]))
+
+    def test_a_failed_judge_leaves_the_issue_due_and_its_record_untouched(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        self.seed(checked=["a#22"])
+        body = self.gh.comment("a#21", t.TRIAGE_MARK)
+        self.judge.errors = ["garbage"]
+        r = self.backfill()
+        self.assertEqual(len(self.judge.calls), 1)
+        self.assertEqual(self.gh.comment("a#21", t.TRIAGE_MARK), body)
+        self.assertEqual([w for w in r.writes if w[0] != "state"], [])
+        self.assertNotIn("a#21", r.state["dup_checked"])
+        self.assertEqual(r.state["fails"]["a#21"]["count"], 1)
+        self.judge.verdicts[("a#21", "a#22")] = True
+        r = self.backfill()
+        self.assertEqual(self.gh.fields("a#22")["Next step"], "Reject")
+        self.assertIn("a#21", r.state["dup_checked"])
+        self.assertNotIn("a#21", r.state["fails"])
+
+    def test_issues_that_keep_failing_do_not_keep_the_others_from_their_check(self):
+        for n in (21, 22, 23, 24, 25):
+            self.triaged_with_record(n)
+        self.gh.fail("comments", "HTTP 500: Internal Server Error",
+                     when=lambda cmd: any(f"repos/o/a/issues/{n}/comments" in cmd for n in (21, 22, 23)))
+        for _ in range(t.MAX_FAILS):
+            r = self.backfill()
+            self.assertEqual(self.checks, [])
+        self.assertEqual(r.state["dup_checked"], {})
+        r = self.backfill()
+        self.assertEqual(sorted(r.state["dup_checked"]), ["a#24", "a#25"])
+
+    def test_near_the_daily_cap_the_check_is_skipped_and_the_issue_stays_due(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        self.seed()
+        with open(t.STATE) as f:
+            state = json.load(f)
+        state["spend"] = {datetime.now().strftime("%Y-%m-%d"): {"all": t.DAILY_USD_LIMIT - 0.1, "outside": 0.0}}
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        r = harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual((self.judge.calls, self.checks, r.state["dup_checked"], r.state["fails"]), ([], [], {}, {}))
+        self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "search"], [])
+
+    def test_the_backfill_stops_when_the_judge_has_no_room_left_in_the_run(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        t_deadline = time.time() + t.JUDGE_TIMEOUT_S + 60
+        with mock.patch.object(harness, "reset", lambda real=harness.reset: (real(), setattr(t, "DEADLINE", t_deadline))):
+            r = self.backfill()
+        self.assertEqual((self.judge.calls, self.checks, r.state["dup_checked"], r.state["fails"]), ([], [], {}, {}))
+
+    def test_full_triage_marks_the_issue_only_when_its_check_completes(self):
+        self.triaged_with_record(21)
+        self.gh.add_issue("a", 30, title="Lexer issue 30", body="The lexer drops tokens.")
+        self.model.results["a#30"] = R()
+        self.seed(checked=["a#21"])
+        r = self.backfill()
+        self.assertEqual(sorted(r.state["dup_checked"]), ["a#21", "a#30"])
+        self.backfill()
+        self.assertEqual(self.checks, [])                           # the backfill does not pick it again
+        # a reset whose check fails: the earlier mark goes, and the next round's backfill picks the issue
+        self.gh.issue("a#30")["items"][self.gh.project_id]["fields"].pop("Next step")
+        self.finds[30] = [21]
+        self.judge.errors = ["garbage"]
+        r = self.backfill()
+        self.assertEqual((self.checks, self.gh.fields("a#30")["Next step"]), (["a#30"], "Brainstorm"))
+        self.assertNotIn("a#30", r.state["dup_checked"])
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#30"])
+        self.assertIn("a#30", r.state["dup_checked"])
+
+    def test_a_pair_left_unflagged_leaves_a_full_triage_due(self):
+        self.gh.add_issue("a", 30, title="Lexer issue 30", body="The lexer drops tokens.")
+        self.model.results["a#30"] = R()
+        self.triaged_with_record(31)
+        self.seed(checked=["a#31"])
+        self.finds[30] = [31]
+        self.judge.verdicts[("a#30", "a#31")] = True
+        cid = self.gh.issue("a#31")["comments"][0]["id"]
+        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+        r = self.backfill()
+        self.assertEqual((self.gh.fields("a#31")["Next step"], self.gh.fields("a#30")["Next step"]),
+                         ("Brainstorm", "Brainstorm"))
+        self.assertNotIn("a#30", r.state["dup_checked"])
+        r = self.backfill()                                         # the backfill judges the pair again
+        self.assertEqual((self.checks, self.gh.fields("a#31")["Next step"]), (["a#30"], "Reject"))
+        self.assertIn("a#30", r.state["dup_checked"])
+
+    def test_an_incomplete_search_leaves_a_backfilled_issue_due(self):
+        self.triaged_with_record(21)
+        self.gh.fail("search", "HTTP 422: Validation Failed", times=1)
+        r = self.backfill()
+        self.assertEqual(self.checks, ["a#21"])
+        self.assertNotIn("a#21", r.state["dup_checked"])
+        self.assertEqual(r.state["fails"]["a#21"]["count"], 1)
+
+    def test_an_incomplete_search_leaves_a_full_triage_due(self):
+        self.gh.add_issue("a", 30, title="Lexer drops tokens", body="The lexer drops tokens.")
+        self.model.results["a#30"] = R()
+        self.gh.fail("search", "HTTP 422: Validation Failed", times=1)
+        r = self.backfill()
+        self.assertEqual((self.checks, self.gh.fields("a#30")["Next step"]), (["a#30"], "Brainstorm"))
+        self.assertNotIn("a#30", r.state["dup_checked"])
+
+    def test_mode_duplicates_flags_the_unanalysed_other_with_this_issue_as_its_original(self):
+        self.triaged_with_record(12)                                 # older, not analysed
+        self.triaged_with_record(21, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
+        self.finds[21] = [12]
+        self.seed(checked=["a#21"])                                  # the mark does not matter here
+        self.judge.verdicts[("a#21", "a#12")] = True
+        r = self.only("a#21")
+        self.assertEqual(self.checks, ["a#21"])
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(self.block("a#12"), t.DUP_FLAGGED + "\n\n" + flag_line("a#21", "Parser issue 21") +
+                         "; reason: Compared both texts; adds: nothing")
+        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#21"), triaged())
+        self.assertEqual(t.dup_named(self.gh.comment("a#21", t.TRIAGE_MARK)), {})
+        self.assertIn(("link", "a#12", "a#21"), r.writes)
+        self.assertIn("probable duplicate of " + t.ref("a#21"), self.chat(r, "a#12"))
+
+    def test_mode_duplicates_only_reports_two_analysed_issues(self):
+        self.triaged_with_record(12, Status="In progress")
+        self.triaged_with_record(21, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
+        self.finds[21] = [12]
+        self.judge.verdicts[("a#12", "a#21")] = True
+        r = self.only("a#21")
+        self.assertEqual(self.block("a#21"), t.DUP_REPORTED + "\n\n" + flag_line("a#12", "Parser issue 12") +
+                         "; reason: Compared both texts; adds: nothing")
+        self.assertEqual(self.section("a#21", "Related issues"),
+                         f"- {t.ref('a#12')} (open) Parser issue 12: {t.DUP_REPORTED_RELATED}")
+        self.assertEqual((self.gh.fields("a#21"), self.gh.fields("a#12")), (triaged(), triaged(Status="In progress")))
+        self.assertEqual([w for w in r.writes if w[0] not in ("state",)],
+                         [("link", "a#21", "a#12"), ("comment~", "a#21", "triage"), ("ledger", "a#21", "duplicate")])
+        self.assertIn("only reported: probable duplicate pair with " + t.ref("a#12"), self.chat(r, "a#21"))
+        r = self.only("a#21")                                       # the record names the pair now
+        self.assertEqual((len(self.judge.calls), [w for w in r.writes if w[0] != "state"]), (1, []))
+
+    def test_a_report_keeps_the_block_and_the_judge_s_words_follow_the_outside_rule(self):
+        rejected = "- " + t.ref("a#5") + " (open) Parser issue 5: the owner says it is not a duplicate"
+        self.other(12, fields=triaged(Status="Ready"), author="stranger", association="NONE")
+        self.other(21, comments=[harness.comment(record(t.DUP_REJECTED + "\n\n" + rejected)),
+                                 harness.comment(BRAINSTORM + "\n## Brainstorm record")])
+        self.finds[21] = [12]
+        self.judge.answers = lambda pairs: [{"id": i, "duplicate": True, "reason": "Same parser crash text.",
+                                             "additions": ["a log file"]} for i, a, b in pairs]
+        r = self.only("a#21")
+        self.assertEqual(self.block("a#21"), t.DUP_REPORTED + "\n\n" + flag_line(
+            "a#12", "Parser issue 12", "yes", "open, outside author") + "\n\n" + t.DUP_REJECTED + "\n\n" + rejected)
+        self.assertNotIn("Same parser crash", self.gh.comment("a#21", t.TRIAGE_MARK))
+        self.assertIn("Same parser crash", self.chat(r, "a#21"))
+
+    def test_mode_duplicates_says_what_it_did_not_do(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.other(23, state="CLOSED", reason="COMPLETED")
+        self.gh.add_issue("a", 24, title="Umbrella", fields=triaged())
+        self.other(25, parent="a#24")
+        self.finds[21] = [22]
+        self.judge.errors = ["garbage"]
+        body = self.gh.comment("a#21", t.TRIAGE_MARK)
+        r = self.only("a#21")
+        self.assertIn("--only a#21: the duplicate check did not complete", r.report)
+        self.assertEqual(self.gh.comment("a#21", t.TRIAGE_MARK), body)
+        for key in ("a#23", "a#24"):
+            r = self.only(key)
+            self.assertIn(f"--only {key}: ", r.report)
+        self.assertEqual((self.checks, len(self.judge.calls)), ([], 1))
+        with mock.patch.object(t, "DUPLICATE_CHECK", False):
+            r = self.only("a#21")
+        self.assertIn("--only a#21: the duplicate check is switched off", r.report)
+        self.assertEqual((self.checks, len(self.judge.calls)), ([], 1))
+
+    def test_switch_off_no_backfill(self):
+        self.triaged_with_record(21)
+        self.triaged_with_record(22)
+        self.finds[21] = [22]
+        with mock.patch.object(t, "DUPLICATE_CHECK", False):
+            r = self.backfill()
+        self.assertEqual((self.checks, self.judge.calls, r.state.get("dup_checked")), ([], [], {}))
+        self.assertEqual([cmd for kind, cmd in self.gh.calls if kind == "search"], [])
+
+    def test_a_dry_run_backfill_writes_and_marks_nothing(self):
+        self.triaged_with_record(12)
+        self.triaged_with_record(21)
+        self.finds[21] = [12]
+        self.judge.verdicts[("a#12", "a#21")] = True
+        r = self.backfill("--dry-run")
+        self.assertEqual(r.writes, [])
+        self.assertEqual(r.state["dup_checked"], {})                # the seeded state, untouched
+        with open(os.path.join(t.HOME, "dry", "a-21.md")) as f:
+            self.assertIn("| Next step | **Reject** |", f.read())
+        self.assertIn("probable duplicate of " + t.ref("a#12"), self.chat(r, "a#21"))
+
+
 if __name__ == "__main__":
     unittest.main()
