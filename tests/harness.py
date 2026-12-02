@@ -98,7 +98,7 @@ class UnknownCall(BaseException):
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
 NEXT_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
-PRIORITIES = ("P1", "P2", "P3", "P4")
+PRIORITIES = ("P1 now", "P2 next", "P3 later", "P4 doubtful")     # the real boards' names
 REPO_LABELS = ("bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid",
                "question", "wontfix", "security", "needs-prototype", "needs-bakeoff")
 COMMENTS_JQ = ".[] | {id, body, author_association} | @json"

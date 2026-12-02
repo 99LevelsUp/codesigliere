@@ -17,7 +17,7 @@ REPO_CONFIG = os.path.join(harness.ROOT, "hermes", "triage-config.json")
 
 STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
 NEXT = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
-PRIORITY = ("P1", "P2", "P3", "P4")
+PRIORITY = ("P1 now", "P2 next", "P3 later", "P4 doubtful")     # the real boards' names
 
 
 def board(tag, product=("P",), drop_field=None, drop_option=None):

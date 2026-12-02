@@ -44,10 +44,13 @@ UMBRELLA_RANK = {NEEDS_DECISION: 0, REJECT_PROPOSED: 0, BACKLOG: 1, READY: 2, IN
 RANK_STATUS = {0: NEEDS_DECISION, 1: BACKLOG, 2: READY, 3: IN_PROGRESS, 4: DONE}
 OPEN_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject")
 ISSUE_TYPES = ("Bug", "Feature", "Task")
-PRIORITIES = ("P1", "P2", "P3", "P4")     # most urgent first: now, next, later, doubtful
-# project fields the script needs, with the options it writes (None: not a single-select field)
+# Priority levels, most urgent first: now, next, later, doubtful. A board option belongs to the level its name
+# starts with ("P2 next"); the script reads and writes levels, and the boards keep their names.
+PRIORITIES = ("P1", "P2", "P3", "P4")
+# project fields the script needs, with the options it writes (None: not a single-select field; Priority: one
+# option per level, checked by discover)
 REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
-                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done"), "Priority": PRIORITIES}
+                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done"), "Priority": ()}
 BASE_LABELS = {
     "documentation": "the work is mainly documentation.",
     "security": "the issue concerns a security impact (a vulnerability, a hardening, secrets, permissions, untrusted "
@@ -120,6 +123,7 @@ class Project:
     def __init__(self, owner, number, repos):
         self.owner, self.number, self.repos = owner, number, repos
         self.id, self.fields, self.options, self.types = None, {}, {}, {}
+        self.priorities = {}    # level -> the board's option name (discover)
 
     def __repr__(self):
         return f"{self.owner}/projects/{self.number}"
@@ -128,7 +132,8 @@ class Project:
         return self.fields[name]
 
     def option(self, field, name):
-        return self.options[field][name]
+        """The ID of the option named name; for Priority, name is the level (P1-P4)."""
+        return self.options[field][self.priorities.get(name, name) if field == "Priority" else name]
 
     def product(self, repo):
         """The Product option configured for repo, or None."""
@@ -218,6 +223,15 @@ def discover(project):
         missing = [o for o in wanted or () if o not in project.options.get(name, {})]
         if missing:
             raise ConfigError(f"{project}: field '{name}' lacks the options {', '.join(missing)}")
+    by_level = {}
+    for option in project.options.get("Priority", {}):
+        if level := priority_level(option):
+            by_level.setdefault(level, []).append(option)
+    for level in PRIORITIES:
+        if len(by_level.get(level, ())) != 1:
+            many = "more than one option" if by_level.get(level) else "no option"
+            raise ConfigError(f"{project}: field 'Priority' has {many} for {level}")
+    project.priorities = {level: names[0] for level, names in by_level.items()}
     for name, cfg in project.repos.items():
         if cfg.get("product") and cfg["product"] not in project.options.get("Product", {}):
             raise ConfigError(f"{project}: Product option '{cfg['product']}' (for {name}) does not exist")
@@ -357,7 +371,7 @@ def project_fields(nodes, project):
     estimate = (item.get("est") or {}).get("number")
     return dict(item=item.get("id"), estimate=None if estimate is None else round(estimate),
                 next_step=(item.get("next") or {}).get("name"), status=(item.get("status") or {}).get("name"),
-                priority=(item.get("priority") or {}).get("name"), product=(item.get("product") or {}).get("name"))
+                priority=priority_level((item.get("priority") or {}).get("name")), product=(item.get("product") or {}).get("name"))
 
 
 def wanted_mode(s, state):
@@ -913,6 +927,12 @@ def estimate_row(date, step, minutes, previous, basis):
     return f"| {date} | {step} | {int(minutes)} | {change} | {text} |"
 
 
+def priority_level(name):
+    """The Priority level an option name starts with ("P2 next" -> "P2"), or None."""
+    level = (name or "").split(maxsplit=1)[:1]
+    return level[0] if level and level[0] in PRIORITIES else None
+
+
 def plain(text, limit=60):
     """Issue titles and errors on their way to the owner's chat: one line, no markup."""
     return re.sub(r"[\x00-\x1f`*_\[\]<>#|]+", " ", str(text))[:limit].strip()
@@ -1250,7 +1270,7 @@ def umbrella_plan(index):
                         total += c["estimate"]
                 if not c["open"]:
                     status = DONE
-                elif priority in PRIORITIES:
+                elif priority:                     # a level: project_fields reads nothing else
                     urgent.append(PRIORITIES.index(priority))
                 counted += 1
                 ranks.append(UMBRELLA_RANK.get(status, UMBRELLA_RANK[BACKLOG]))
@@ -1283,7 +1303,9 @@ def run_umbrellas(index, dry, report, notices, state):
                 changes.append(f"Estimate {issue['estimate']}->{new_est} ({basis})")
             priority_changed = priority and priority != issue["priority"]
             if priority_changed:
-                changes.append(f"Priority {issue['priority'] or 'none'}->{priority} (most urgent open sub-issue)")
+                names = proj(issue).priorities
+                changes.append(f"Priority {names.get(issue['priority'], 'none')}->{names[priority]} "
+                               "(most urgent open sub-issue)")
             if issue["next_step"]:
                 changes.append("Next step cleared (umbrella)")
             if not changes:
