@@ -881,7 +881,7 @@ def priority_rules(project):
     a current value stays unless a fired trigger changes the rank."""
     owner, files = project.owner, ", ".join(strategy_files(project)) or "none yet, so this basis does not apply"
     return f"""Priority (P1 now, P2 next, P3 later, P4 doubtful), exactly one per issue: how soon it should be worked on compared with the project's other open issues. Its basis, in this order (an earlier basis wins over a later one):
-- owner: urgency that the owner, {owner}, wrote into the issue ("urgent", "not urgent" and the like): in the body when {owner} is its author, or in a comment by {owner}. A comment of an earlier automated step never counts, not even one that relays the owner's answer, and neither does text by collaborators or outside authors.
+- owner: urgency that the owner, {owner}, wrote into the issue ("urgent", "not urgent" and the like): in the body when {owner} is its author, unless the body has a Source line ending in "(outside author)" (such a body relays an outside author's request), or in a comment by {owner}. A comment of an earlier automated step never counts, not even one that relays the owner's answer, and neither does text by collaborators or outside authors.
 - strategy: the project's STRATEGY.md files ({files}): the order of goals and milestones written there, and the milestone the issue is in.
 - nature: when neither decides it, the nature of the issue: a bug that hurts in use, work that blocks other issues and security come before nice-to-have ideas.
 priority_basis is the basis that decided; priority_reason says what exactly decided it.
@@ -1078,7 +1078,9 @@ LINKISH_RE = re.compile(r"(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+\.[\w.-]+")
 SECTION_START = r"(?:(?<=\n\n)|\A)"
 RELATED_SECTION_RE = re.compile(SECTION_START + r"(### Related issues\n\n)(.*?)(\n\n### |\n\n<sub>|\Z)", re.S)
 LINE_BREAK_RE = re.compile(r"\s*[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]\s*")      # CommonMark ends a line at a lone CR too
-LEADING_MARKS_RE = re.compile(r"^(?:[#|=*+>-]\s*)+")
+# every leading marker, however many: headings, tables, setext lines, lists (also ordered ones: 1-9 digits, then . or )
+# and a blank), quotes, fences of tildes (backticks are gone by then) and thematic breaks of any kind (S3, N4)
+LEADING_MARKS_RE = re.compile(r"^(?:(?:[#|=*+>~_-]|\d{1,9}[.)](?=\s|$))\s*)+")
 
 
 def neutralise(text, limit=2500):
@@ -2820,9 +2822,11 @@ def owner_comment(c, owner):
 
 def owner_spoke(issue):
     """Whether a loaded issue's thread holds words the project's owner wrote himself (46-R2a): its body when he is
-    its author, or one of his comments (owner_comment)."""
-    owner = proj(issue).owner
-    return bool((issue["author"] == owner and issue["body"].strip() and not issue["body"].startswith(MARK_PREFIX))
+    its author, unless it carries a marker or the outside Source line (a sub-issue the flow made from an outside
+    author's issue relays that author's request, N2), or one of his comments (owner_comment)."""
+    owner, body = proj(issue).owner, issue["body"]
+    return bool((issue["author"] == owner and body.strip() and not body.startswith(MARK_PREFIX)
+                 and not OUTSIDE_SOURCE_RE.search(body))
                 or any(owner_comment(c, owner) for c in issue["comments"]))
 
 

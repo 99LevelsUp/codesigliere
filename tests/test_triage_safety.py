@@ -201,6 +201,14 @@ class Neutralise(unittest.TestCase):
         self.assertEqual(t.neutralise("| | Next step | **Ready** | x |"), "Next step | **Ready** | x |")
         self.assertEqual(t.neutralise("- - a#12 x"), f"a#{ZW}12 x")
         self.assertEqual(t.neutralise("# * + = ## heading"), "heading")
+        # N4: a tilde fence, a thematic break of underscores and ordered-list markers go too, mixed or not
+        for text in ("~~~ x", "~~~x", "___ x", "_ _ _ x", "1. x", "2) x", "123456789. x", "1. ~~~ x", "- 1) ___ x",
+                     "1.\tx", "* 3. x"):
+            with self.subTest(text=text):
+                self.assertEqual(t.neutralise(text), "x")
+        for text in ("3.5 s is enough", "2026 was the year", "1.x is a version", "1234567890. x", "x ~~~ y"):
+            with self.subTest(text=text):
+                self.assertEqual(t.neutralise(text), text)
 
     def test_links_are_wrapped_in_code(self):
         self.assertEqual(t.neutralise("see https://example.com/a?b=1 now"), "see `https://example.com/a?b=1` now")

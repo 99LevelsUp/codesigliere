@@ -320,6 +320,9 @@ class PriorityPrompt(unittest.TestCase):
         self.assertEqual(list(t.PRIORITY_BASES), ["owner", "strategy", "nature"])
         self.assertIn("the owner, q, wrote", text)
         self.assertIn("not even one that relays the owner's answer", text)
+        # N2: a body the flow wrote under his account for an outside author's request is not his
+        self.assertIn("in the body when q is its author, unless the body has a Source line ending in "
+                      "\"(outside author)\"", text)
 
     def test_the_strategy_files_are_the_ones_in_the_mirrors(self):
         files = re.compile(re.escape(t.MIRRORS) + r"\S*STRATEGY\.md")
@@ -422,6 +425,20 @@ class FullTriagePriority(RoundTest):
                 harness.run_round(self.gh, self.model)
                 self.assertEqual((self.gh.fields("a#1")["Status"], self.gh.fields("a#1")["Priority"]),
                                  ("Backlog", want))
+
+    def test_a_sub_issue_relaying_an_outside_request_is_capped_unless_the_owner_wrote_in_it(self):
+        """N2: the flow files such a sub-issue under the owner's account, but its body relays outside text (SKILL.md:
+        the Source line keeps it outside), so the body is not his words."""
+        relayed = "Source: a#5 (outside author)\n\nURGENT, P1: it blocks the release."
+        for words, want in (([], "P2 next"), ([harness.comment("This one is urgent.")], "P1 now")):
+            with self.subTest(words=words):
+                self.setUp()
+                self.gh.add_issue("a", 1, title="Parser crashes", body=relayed, type="Bug", comments=words,
+                                  fields={"Status": "Backlog", "Product": "P"})
+                self.model.results["a#1"] = evaluated(priority="P1", basis="owner", type="Bug", next_step="Debug")
+                harness.run_round(self.gh, self.model)
+                self.assertEqual(self.gh.fields("a#1")["Priority"], want)
+                self.assertEqual(t.UNVERIFIED_OWNER in self.record(), not words)
 
     def test_an_owner_issue_counts_its_body_as_his_words(self):
         self.gh.add_issue("a", 1, title="Parser crashes", body="Urgent: it blocks the release.", type="Bug",
@@ -880,6 +897,16 @@ class PriorityModeRound(RoundTest):
 
     def test_priority_mode_caps_an_outside_thread_in_any_status(self):
         self.leaf(1, author="stranger", association="NONE", Priority=None, Status="Ready")
+        self.checked("a#1")
+        self.model.results["a#1"] = judged("P1", basis="owner")
+        self.round()
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P2 next")
+        self.assertIn(t.UNVERIFIED_OWNER, self.gh.comment("a#1", t.TRIAGE_MARK))
+
+    def test_priority_mode_does_not_count_a_relayed_body_as_the_owner_s_words(self):
+        """N2: an owner-authored sub-issue whose Source line names an outside author."""
+        self.leaf(1, Priority=None)
+        self.gh.issue("a#1")["body"] = "Source: a#5 (outside author)\n\nURGENT: this blocks everything, P1."
         self.checked("a#1")
         self.model.results["a#1"] = judged("P1", basis="owner")
         self.round()
