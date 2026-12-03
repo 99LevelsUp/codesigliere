@@ -2067,7 +2067,12 @@ def flaggable(body):
     """Whether a triage record can take a flag in place: it has its summary, its Next step row and its alternatives,
     and no pair flags its issue yet."""
     return bool(body and "\n\n### Summary\n\n" in body and next_row(body) and ALTERNATIVES_RE.search(body)
-                and not any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in dup_groups(body)))
+                and not dup_flagged(body))
+
+
+def dup_flagged(body):
+    """Whether a triage record's duplicate-check block flags its issue (Next step Reject until the owner decides)."""
+    return any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in dup_groups(body))
 
 
 def with_dup_block(body, groups):
@@ -2671,7 +2676,8 @@ def record_with_priority(body, rows):
 # the owner's instruction in a session (owner's decision of 03.12.2026, #46, #101): when the owner explicitly asks an
 # agent in a session to set an issue's Priority, the agent puts this row in place of the Priority row of the issue's
 # triage record (with_priority_instruction), then sets the field. Triage keeps that Priority until the owner's later
-# words in the thread say otherwise or he changes the field on the board after it (held_priority). The row counts
+# words in a new comment say otherwise or he changes the field on the board after it (held_priority); an umbrella ends
+# it (end_instruction), and Reject sets nothing while the row waits. The row counts
 # only as a whole line of the Decisions table of the issue's triage record (the newest by anyone working on the
 # repository, as find_comment picks it), and only when the
 # owner's account posted that record: model text never starts a line of a record (neutralise, cell), and bodies and
@@ -2691,22 +2697,31 @@ UMBRELLA_REFUSED = ("an umbrella: its Priority follows the most urgent of its op
                     "taken for it; ask the owner to give the Priority to a specific sub-issue (the umbrella follows it)")
 
 
-def instruction_name(name, sub_issues):
-    """name, checked for an instruction (owner's answer of 03.12.2026, #46): a board option of a Priority level, for
-    an issue without sub-issues (sub_issues: its count, e.g. load_issue()["subs_total"])."""
+REJECT_REFUSED = ("Next step Reject (or a duplicate flag in the triage record that proposes it): the owner decides the "
+                  "rejection first, so no instruction is taken; tell him, and once he takes the issue out of Reject "
+                  "his instruction can be recorded")
+
+
+def instruction_name(name, sub_issues, next_step, flagged=False):
+    """name, checked for an instruction (owner's answers of 03.12.2026, #46): a board option of a Priority level, for
+    an issue without sub-issues (sub_issues: its count, e.g. load_issue()["subs_total"]) whose Next step (next_step,
+    e.g. load_issue()["next_step"]) is not Reject and whose triage record does not flag it as a duplicate (flagged)."""
     if sub_issues:
         raise ValueError(UMBRELLA_REFUSED)
+    if next_step == "Reject" or flagged:
+        raise ValueError(REJECT_REFUSED)
     if not (priority_level(name) and re.fullmatch(r"[^|*\n]+", name)):
         raise ValueError(f"not a Priority option: {name!r}")
     return name
 
 
-def with_priority_instruction(body, name, when=None, *, sub_issues):
+def with_priority_instruction(body, name, when=None, *, sub_issues, next_step):
     """For the agent the owner asked in a session to set an issue's Priority (SKILL.md): the body of the issue's
     triage record with the instruction row in place of its Priority row, or None when the record has no Decisions
     table. name is the board's option (e.g. "P1 now"); when, an aware datetime, defaults to now; sub_issues, the
-    issue's count of sub-issues, is required: an umbrella is refused (instruction_name)."""
-    name = instruction_name(name, sub_issues)
+    issue's count of sub-issues, and next_step, its Next step, are required: an umbrella and an issue in Reject or
+    flagged as a duplicate are refused (instruction_name)."""
+    name = instruction_name(name, sub_issues, next_step, dup_flagged(body))
     return record_with_priority(body, [instruction_row(name, when or datetime.now(timezone.utc))])
 
 
@@ -2764,10 +2779,10 @@ def pending_body(name, when):
     return f"{RELAYED_MARK}\n{PENDING_TEXT.format(name=name, row=instruction_row(name, when))}"
 
 
-def pending_priority_instruction(name, when=None, *, sub_issues):
+def pending_priority_instruction(name, when=None, *, sub_issues, next_step):
     """For the agent (SKILL.md): the body of the pending-instruction comment for an issue whose triage record cannot
     hold the row; the same arguments as with_priority_instruction()."""
-    return pending_body(instruction_name(name, sub_issues), when or datetime.now(timezone.utc))
+    return pending_body(instruction_name(name, sub_issues, next_step), when or datetime.now(timezone.utc))
 
 
 def pending_instruction(issue):
@@ -2790,10 +2805,11 @@ def pending_instruction(issue):
 
 def lifting(issue, held, triggers):
     """The fired triggers that may change a Priority the owner set in a session (held: priority_instruction()): the
-    owner-comment trigger, when the owner wrote or edited a comment of his own (owner_comment) after the minute of
-    his instruction. A comment of that same minute counts as earlier: the instruction is kept."""
+    owner-comment trigger, when the owner wrote a new comment of his own (owner_comment) after the minute of his
+    instruction (owner's answer of 03.12.2026, #46: an older comment he edited later does not count). A comment of
+    that same minute counts as earlier: the instruction is kept."""
     owner, after = proj(issue).owner, held[1] + timedelta(minutes=1)
-    later = any(owner_comment(c, owner) and iso_time(c["updatedAt"]) >= after
+    later = any(owner_comment(c, owner) and iso_time(c["createdAt"]) >= after
                 for c in issue["comments"])
     return {k: v for k, v in triggers.items() if k == "owner-comment"} if later else {}
 
@@ -2807,18 +2823,22 @@ def field_changed(issue):
 
 
 def held_priority(issue, held, r, triggers, status, next_step):
-    """decide_priority() for an issue whose Priority the owner set in a session: the row stays, an empty field gets
-    the instructed level, unless the model's evaluation (r; None: none) changes the value for the owner's later words
-    (lifting()), as decide_priority() does for that trigger alone. A field with another value is decided by when it
-    was set (owner's answer of 03.12.2026, #46), against the row's minute: before it, it is an interrupted write of the
-    agent (row first, field last) and gets the instructed level; after that minute, the owner changed it on the board,
-    so it stays and its row says so; with no time, or within that minute, it stays and the change for the report says
-    why (never overwritten silently). A change without a level writes the record and the ledger, not the field."""
+    """decide_priority() for an issue whose Priority the owner set in a session (owner's answers of 03.12.2026, #46):
+    the row stays and the field gets the instructed level, unless the model's evaluation (r; None: none) changes it
+    on the basis of the owner's later words (lifting()), as decide_priority() does for that trigger alone; Reject sets
+    nothing and the row waits. A field with another value is decided by when it was set, against the row's minute:
+    before it, an interrupted write of the agent, it gets the instructed level; after that minute, the owner changed it
+    on the board, so it stays and its row says so; with no time, or within that minute, it stays and the report says
+    why. A change without a level writes the record and the ledger, not the field."""
     level, when, row = held
     names = proj(issue).priorities
     current = issue["priority"]
+    if next_step == "Reject":
+        return None, [row], None if current == level else (
+            f"Priority not set: Next step Reject, the owner decides the rejection first; his instruction in a session "
+            f"({names[level]}) stays in the record")
     later = lifting(issue, held, triggers)
-    if r and later:
+    if r and later and r["priority_basis"] == "owner":     # his words, not a basis an outsider's text may steer
         decided = decide_priority(current, r, later, issue["trusted"], owner_spoke(issue), status, next_step, names)
         if decided[0]:
             return decided
@@ -2958,17 +2978,45 @@ def umbrella_plan(index):
     return {k: visit(k, {k}) for k, s in index.items() if s["open"] and s["subs_total"]}
 
 
-def run_umbrellas(index, dry, report, notices, state):
-    for key, (est, counted, missing, status, priority) in umbrella_plan(index).items():
-        s = index[key]
+INSTRUCTION_ENDED = ("the owner's instruction in a session ({name}) ended: the issue is an umbrella now, whose Priority "
+                     "follows the most urgent of its open sub-issues")
+
+
+def end_instruction(issue, priority, changes):
+    """For an umbrella whose triage record holds the owner's instruction (owner's answer of 03.12.2026, #46): the
+    record with a plain row in its place, naming the umbrella's Priority (priority: the derived level, or None), as
+    (comment id, body), or None. changes gets the lines for the ledger and the owner's chat."""
+    held = priority_instruction(issue)
+    found = held and find_comment(issue, TRIAGE_MARK)
+    if not found:
+        return None
+    names = proj(issue).priorities
+    name = names[held[0]]
+    level = names.get(priority or issue["priority"], "none")
+    body = record_with_priority(found[1], [f"| Priority | **{level}** | {INSTRUCTION_ENDED.format(name=name)} |"])
+    if not body or body == found[1]:
+        return None
+    changes += ["triage comment updated", f"the owner's instruction in a session ({name}) ended: it is an umbrella "
+                "now, whose Priority follows its open sub-issues; the owner can give the Priority to a specific sub-issue"]
+    return found[0], body
+
+
+def run_umbrellas(run):
+    """Umbrella mode for every open umbrella of the index whose fields differ from its sub-issues', or whose print
+    shows the owner's instruction (holds_row): the row ends in its record before any field is written, so a leaf
+    again never reads triage's umbrella write as the owner's change on the board."""
+    dry, report, notices, state = run.dry, run.report, run.notices, run.state
+    for key, (est, counted, missing, status, priority) in umbrella_plan(run.index).items():
+        s = run.index[key]
         new_est = est if (est or not missing) else None
         if not (s["item"] is None or (new_est is not None and new_est != s["estimate"])
                 or (status and status != s["status"]) or (priority and priority != s["priority"])
-                or s["next_step"]):
+                or s["next_step"] or holds_row(state["priority"]["issues"].get(key))):
             continue
         try:
             issue = load_issue(s["repo"], s["number"], lean=True)
             changes = []
+            ended = end_instruction(issue, priority, changes)
             ensure_item(issue, dry, None, changes)
             if status and status != issue["status"]:
                 set_status(issue, status, dry, changes)
@@ -2983,11 +3031,18 @@ def run_umbrellas(index, dry, report, notices, state):
                                "(most urgent open sub-issue)")
             if issue["next_step"]:
                 changes.append("Next step cleared (umbrella)")
+            if dry:
+                if ended:
+                    save_dry(issue, ended[1])
+            else:
+                if est_changed:
+                    add_estimate_row(issue, estimate_row(today_cz(), "Umbrella sum", new_est, issue["estimate"], basis))
+                if ended:
+                    run.edit_record(issue, *ended)
+                forget_row(state, key)
             if not changes:
                 continue
             if not dry:
-                if est_changed:
-                    add_estimate_row(issue, estimate_row(today_cz(), "Umbrella sum", new_est, issue["estimate"], basis))
                 write_ledger(dict(ts=now_iso(), stage="umbrella", repo=issue["repo"], issue=issue["number"],
                                   title=issue["title"], status=issue["status"], minutes=new_est, basis=basis,
                                   priority=priority), changes)
@@ -3082,12 +3137,25 @@ def ripe(triggers, entry):
     return datetime.now(timezone.utc) - datetime.fromisoformat(entry["evaluated"]) >= timedelta(hours=OUTSIDE_TEXT_HOURS)
 
 
+def holds_row(entry):
+    """Whether an issue's Priority state (its watch() entry, or None) says its record held the owner's instruction
+    when it was last seen."""
+    return bool(entry and (entry.get("print") or {}).get(INSTRUCTION_TRIGGER))
+
+
+def forget_row(state, key):
+    """The issue's print after triage ended the row or found none: no instruction (a row that is gone fires
+    nothing)."""
+    printed = state["priority"]["issues"].get(key, {}).get("print")
+    if printed:
+        printed[INSTRUCTION_TRIGGER] = None
+
+
 def instructed(entry):
-    """Whether an issue's Priority state (its watch() entry, or None) says that priority mode needs no model for it:
-    its record held the owner's instruction when last seen, and his later words are not due (lifting()). Such an issue
-    takes no PRIORITY_PER_RUN slot and no cost check (keep_instructed); main() checks the loaded issue again."""
-    return bool(entry and (entry.get("print") or {}).get(INSTRUCTION_TRIGGER)) and \
-        "owner-comment" not in entry.get("due", {})
+    """Whether priority mode needs no model for an issue, by its Priority state: its record held the owner's
+    instruction (holds_row), and his later words are not due (lifting()). Such an issue takes no PRIORITY_PER_RUN
+    slot and no cost check (keep_instructed); main() checks the loaded issue again."""
+    return holds_row(entry) and "owner-comment" not in entry.get("due", {})
 
 
 def wants_priority(s, run):
@@ -3493,7 +3561,7 @@ def main():
         index, milestones = list_index()
         run.index = index
         if not args.only:
-            run_umbrellas(index, args.dry_run, report, notices, state)
+            run_umbrellas(run)
             run.save()
             detect_changes(run, milestones)
             finish_flags(run)          # flags an earlier round left half written (F2), before the observation pass
@@ -3555,7 +3623,7 @@ def main():
                     keep_instructed(issue, run)     # the owner set it in a session: no model needed
                     continue
                 if (mode, repo, n) in free:         # its print was stale: no row; the model, in a later round
-                    state["priority"]["issues"][key]["print"][INSTRUCTION_TRIGGER] = None
+                    forget_row(state, key)
                     continue
                 if over_limit(not issue["trusted"]):
                     continue

@@ -1001,6 +1001,8 @@ def instruction_row(name):
 
 
 ROW = instruction_row("P1 now")
+ENDED_ROW = ("| Priority | **P3 later** | the owner's instruction in a session (P1 now) ended: the issue is an umbrella "
+             "now, whose Priority follows the most urgent of its open sub-issues |")
 BOARD_ROW = ("| Priority | **P3 later** | the owner changed it on the board on 01.11.2026 01:00 UTC, after his "
              "instruction in a session (P1 now) |")
 # the record as the session agent leaves it, built here without the helper under test
@@ -1024,28 +1026,42 @@ class InstructionRecord(unittest.TestCase):
         self.addCleanup(harness.reset)
 
     def test_the_row_takes_the_place_of_the_priority_row(self):
-        self.assertEqual(t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=0), INSTRUCTED)
+        self.assertEqual(t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=0, next_step="Brainstorm"), INSTRUCTED)
         rows = table(INSTRUCTED)
         self.assertTrue(rows[rows.index(ROW) - 1].startswith("| Estimate |"))
         triaged = t.render_full({"trusted": True}, R(), [], ["seed"], [], "",
                                 ["| Priority | **P3 later** | the nature of the issue: Tooling. |"])
-        again = t.with_priority_instruction(triaged, "P1 now", WHEN, sub_issues=0)
+        again = t.with_priority_instruction(triaged, "P1 now", WHEN, sub_issues=0, next_step="Brainstorm")
         self.assertEqual([x for x in table(again) if x.startswith("| Priority")], [ROW])
         self.assertEqual(t.priority_instruction(thread(said(again))), ("P1", WHEN, ROW))
 
     def test_no_row_without_a_decisions_table_or_for_a_name_that_is_no_level(self):
         older = t.TRIAGE_MARK + "\n## Triage (01.11.2026, automatic, haiku high)\n\nA record without the table."
-        self.assertIsNone(t.with_priority_instruction(older, "P1 now", WHEN, sub_issues=0))
+        self.assertIsNone(t.with_priority_instruction(older, "P1 now", WHEN, sub_issues=0, next_step="Brainstorm"))
         with self.assertRaises(ValueError):
-            t.with_priority_instruction(OLD_RECORD, "urgent", WHEN, sub_issues=0)
+            t.with_priority_instruction(OLD_RECORD, "urgent", WHEN, sub_issues=0, next_step="Brainstorm")
 
     def test_an_umbrella_is_refused_with_the_way_to_set_it(self):
         """Owner's answer of 03.12.2026 (#46): an umbrella's Priority follows its open sub-issues, so the instruction
         goes to a specific sub-issue. The count is required: a forgotten one must not pass as "no sub-issues"."""
         with self.assertRaisesRegex(ValueError, r"umbrella.*give the Priority to a specific sub-issue"):
-            t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=2)
+            t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=2, next_step="Brainstorm")
         with self.assertRaises(TypeError):
             t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN)
+
+    def test_an_issue_in_reject_is_refused_until_the_owner_decides_it(self):
+        """Owner's answer of 03.12.2026 (#46, pass 3 F6): Next step Reject, or a duplicate flag in the record that
+        proposes it, sets no Priority; the owner decides the rejection first. next_step is required as sub_issues is."""
+        flagged = t.with_dup_block(OLD_RECORD, [[t.DUP_FLAGGED, ["- a#2 (open) Parser drops comments"]]])
+        for name, body, step in (("Next step Reject", OLD_RECORD, "Reject"),
+                                 ("a duplicate flag", flagged, "Brainstorm")):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, r"Reject.*the owner decides the rejection first"):
+                    t.with_priority_instruction(body, "P1 now", WHEN, sub_issues=0, next_step=step)
+        with self.assertRaises(TypeError):
+            t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=0)
+        rejected = t.with_dup_block(OLD_RECORD, [[t.DUP_REJECTED, ["- a#2 (open) Parser drops comments"]]])
+        self.assertIn(ROW, t.with_priority_instruction(rejected, "P1 now", WHEN, sub_issues=0, next_step="Brainstorm"))
 
     def test_it_counts_in_the_owner_s_record_with_crlf_line_ends(self):
         self.assertEqual(t.priority_instruction(thread(said(INSTRUCTED.replace("\n", "\r\n"))))[:2], ("P1", WHEN))
@@ -1146,6 +1162,81 @@ class InstructionRound(RoundTest):
                          [("ledger", "a#1", "priority"), ("field", "a#1", "Priority", "P1 now")])
         self.assertIn("Priority P3 later->P1 now (the owner's instruction in a session)", r.report)
         self.assertEqual(self.due(r), {})
+
+    def test_only_a_new_comment_of_the_owner_with_his_words_as_the_basis_changes_it(self):
+        """Owner's answer of 03.12.2026 (#46, pass 3 F2): a comment he wrote after the instruction's minute (not an
+        older one he edited later) lets the evaluation change it, and only on the basis of his words: any other basis
+        (an outsider's text may steer it) keeps the instructed level and the row."""
+        self.instructed()
+        self.gh._clock = 10                               # written before the instruction's minute
+        self.gh.add_comment("a#1", "Linked the PR.")
+        self.round()
+        self.gh._clock = 3600
+        self.gh.edit_comment("a#1", "Linked the PR. Not urgent any more.")
+        self.model.results["a#1"] = judged("P3", "owner", "owner-comment", "The owner says later is fine.")
+        r = self.round()
+        self.assertEqual((self.model.calls, self.gh.fields("a#1")["Priority"], self.due(r)), ([], "P1 now", {}))
+        for basis in ("nature", "strategy", "owner"):
+            with self.subTest(basis=basis):
+                self.setUp()
+                self.instructed()
+                self.later("Linked the PR, thanks.")
+                self.model.results["a#1"] = judged("P4", basis, "owner-comment", "Looks like a nice-to-have.")
+                self.round()
+                self.assertEqual([c["mode"] for c in self.model.calls], ["priority"])
+                want = "P4 doubtful" if basis == "owner" else "P1 now"
+                self.assertEqual(self.gh.fields("a#1")["Priority"], want)
+                self.assertEqual(ROW in table(self.gh.comment("a#1", t.TRIAGE_MARK)), want == "P1 now")
+
+    def split(self, *priorities):
+        """Ideation splits a#1 an hour after the instruction: its sub-issues, with these Priorities."""
+        self.gh._clock = 3600
+        for n, priority in enumerate(priorities, 3):
+            self.gh.add_issue("a", n, title=f"Parser piece {n}", body="Parser work.", type="Task", parent="a#1",
+                              fields={"Status": "Backlog", "Product": "P", "Estimate": 30, "Next step": "Brainstorm",
+                                      "Priority": priority})
+
+    def test_an_umbrella_ends_the_instruction_and_says_so(self):
+        """Owner's answer of 03.12.2026 (#46, pass 3 F3): an umbrella's Priority follows its sub-issues, so the
+        instruction ends: triage replaces the row before it writes the field, and its chat line tells the owner. A leaf
+        again later never reads triage's umbrella write as the owner's change on the board."""
+        self.instructed(**{"Next step": "Ideate"})
+        self.split("P3 later")
+        r = self.round("--max", "0")
+        writes = [w for w in r.writes if w[1:2] == ("a#1",)]
+        self.assertLess(writes.index(("comment~", "a#1", "triage")), writes.index(("field", "a#1", "Priority",
+                                                                                     "P3 later")))
+        self.assertEqual([x for x in table(self.gh.comment("a#1", t.TRIAGE_MARK)) if x.startswith("| Priority")],
+                         [ENDED_ROW])
+        self.assertIn("the owner's instruction in a session (P1 now) ended: it is an umbrella now, whose Priority "
+                      "follows its open sub-issues; the owner can give the Priority to a specific sub-issue", r.report)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+        r = self.round("--max", "0")
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
+        self.gh.issue("a#1")["subs"].clear()             # the sub-issue moves away: a leaf again
+        self.gh.issue("a#3")["parent"] = None
+        self.gh.edit_issue("a#1", body="Parser work, one piece again.")
+        self.model.results["a#1"] = evaluated(priority="P3", basis="nature", reason="Tooling.")
+        r = self.round()
+        record = self.gh.comment("a#1", t.TRIAGE_MARK)
+        self.assertNotIn("on the board", r.report + record)
+        self.assertNotIn(ROW, record)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+
+    def test_an_umbrella_with_nothing_else_to_change_ends_it_too(self):
+        """Its fields already match its sub-issues: the issue's print, which holds the row, has it loaded."""
+        self.instructed(**{"Estimate": 30, "Next step": "Brainstorm"})
+        self.split("P1 now")
+        item = self.gh.issue("a#1")["items"][self.gh.project_id]
+        del item["fields"]["Next step"]                   # the owner cleared it while splitting
+        r = self.round("--max", "0")
+        self.assertEqual([x for x in table(self.gh.comment("a#1", t.TRIAGE_MARK)) if x.startswith("| Priority")],
+                         [ENDED_ROW.replace("P3 later", "P1 now")])
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)],
+                         [("comment~", "a#1", "triage"), ("ledger", "a#1", "umbrella")])
+        self.assertIsNone(r.state["priority"]["issues"]["a#1"]["print"]["priority-instruction"])
+        r = self.round("--max", "0")                      # nothing to do any more: not even loaded
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
 
     def test_an_interrupted_field_write_is_finished_the_next_round_without_another_trigger(self):
         """Gate review pass 3, F1, its probe: the agent wrote the row (step 2) and the field write (step 3) never
@@ -1421,6 +1512,27 @@ class InstructionFullTriage(RoundTest):
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
         self.assertNotIn(ROW, self.record())
 
+    def test_with_an_empty_field_only_his_words_as_the_basis_decide(self):
+        """Pass 3, F2 with F4: on any other basis the empty field gets the instructed level, and the row stays."""
+        self.reset_with()
+        self.gh._clock = 3600
+        self.gh.add_comment("a#1", "Linked the PR, thanks.")
+        self.model.results["a#1"] = evaluated(priority="P4", basis="nature", trigger="owner-comment")
+        with fired({"a#1": {"owner-comment": "the owner added or changed a comment"}}):
+            harness.run_round(self.gh, self.model)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
+        self.assertIn(ROW, table(self.record()))
+
+    def test_reject_sets_no_priority_and_the_row_waits(self):
+        """Pass 3, F6: a full re-triage that proposes Reject leaves an empty field empty and keeps the row."""
+        self.reset_with()
+        self.model.results["a#1"] = evaluated(priority="P3", next_step="Reject")
+        r = harness.run_round(self.gh, self.model)
+        self.assertNotIn("Priority", self.gh.fields("a#1"))
+        self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [ROW])
+        self.changed(r, "Priority not set: Next step Reject, the owner decides the rejection first; his instruction "
+                        "in a session (P1 now) stays in the record")
+
     def test_the_owner_s_later_words_let_the_model_change_it(self):
         self.reset_with(Priority="P1 now")
         self.gh._clock = 3600
@@ -1463,11 +1575,15 @@ class PendingInstruction(unittest.TestCase):
         self.addCleanup(harness.reset)
 
     def test_the_builder_makes_the_comment_and_refuses_an_umbrella(self):
-        self.assertEqual(t.pending_priority_instruction("P1 now", WHEN, sub_issues=0), PENDING)
+        self.assertEqual(t.pending_priority_instruction("P1 now", WHEN, sub_issues=0, next_step="Brainstorm"), PENDING)
         with self.assertRaisesRegex(ValueError, "give the Priority to a specific sub-issue"):
-            t.pending_priority_instruction("P1 now", WHEN, sub_issues=3)
+            t.pending_priority_instruction("P1 now", WHEN, sub_issues=3, next_step="Brainstorm")
+        with self.assertRaisesRegex(ValueError, "the owner decides the rejection first"):
+            t.pending_priority_instruction("P1 now", WHEN, sub_issues=0, next_step="Reject")
+        with self.assertRaises(TypeError):
+            t.pending_priority_instruction("P1 now", WHEN, sub_issues=0)
         with self.assertRaises(ValueError):
-            t.pending_priority_instruction("urgent", WHEN, sub_issues=0)
+            t.pending_priority_instruction("urgent", WHEN, sub_issues=0, next_step="Brainstorm")
         with self.assertRaises(TypeError):
             t.pending_priority_instruction("P1 now", WHEN)
 
@@ -1532,6 +1648,18 @@ class PendingRound(RoundTest):
         self.assertEqual([c["mode"] for c in self.model.calls], ["full"])
         self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
+
+    def test_a_first_triage_that_proposes_reject_sets_no_priority_and_keeps_the_row(self):
+        """Pass 3, F6 (the review's sequence, with Reject from the model in place of a duplicate flag): Reject sets
+        no Priority and the owner decides the rejection first; the row waits in the record for his decision."""
+        self.waiting()
+        self.model.results["a#1"] = evaluated(priority="P3", next_step="Reject")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r), [("Status", "Reject proposed"), ("Estimate", 60), ("Next step", "Reject")])
+        self.assertNotIn("Priority", self.gh.fields("a#1"))
+        self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [ROW])
+        self.changed(r, "Priority not set: Next step Reject, the owner decides the rejection first; his instruction "
+                        "in a session (P1 now) stays in the record")
 
     def test_the_same_text_in_the_body_or_an_outside_comment_is_ignored(self):
         for name, kw in (("the body", dict(body=PENDING, comments=())),
