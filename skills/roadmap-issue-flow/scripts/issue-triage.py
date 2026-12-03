@@ -561,7 +561,7 @@ def refresh_mirrors():
 
 
 _last_search = [0.0]
-_search_down = [False]          # after one failed search the rest of the run skips searching
+_search_down = [False]          # after a search outage the rest of the run skips searching
 MENTION_RE = re.compile(r"(?:\b([\w.-]+)#|(?<![\w/#])#)(\d{1,6})\b")
 
 
@@ -1345,9 +1345,15 @@ def find_comment(issue, mark):
     return newest_record(issue_comments(issue), mark)
 
 
+def trusted_records(comments, mark, association="author_association"):
+    """The comments that start with mark, written by anyone working on the repository, oldest first: the one filter
+    for find_comment's REST comments and load_issue's GraphQL ones (association: "authorAssociation"), so what the
+    script reads from a record and the record it edits are the same."""
+    return [c for c in comments if c.get(association) in TRUSTED_AUTHORS and (c.get("body") or "").startswith(mark)]
+
+
 def newest_record(comments, mark):
-    found = [c for c in comments
-             if c.get("author_association") in TRUSTED_AUTHORS and (c.get("body") or "").startswith(mark)]
+    found = trusted_records(comments, mark)
     return (found[-1]["id"], found[-1]["body"].replace("\r\n", "\n")) if found else None
 
 
@@ -2356,13 +2362,8 @@ def apply_full(issue, r, cands, run, rec):
         status = REJECT_PROPOSED
     elif status == BACKLOG and outside_idea:
         status = NEEDS_DECISION
-    held, triggers = priority_instruction(issue) or pending_instruction(issue), run.triggers.get(key, {})
-    if held:                                       # the owner's instruction in a session: its row goes on
-        priority, priority_rows, priority_change = held_priority(issue, held, r, triggers, status, r["next_step"])
-    else:
-        priority, priority_rows, priority_change = decide_priority(
-            issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue), status, r["next_step"],
-            proj(issue).priorities)
+    priority, priority_rows, priority_change = priority_decision(issue, r, run.triggers.get(key, {}), status,
+                                                                 r["next_step"], pending=True)
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
@@ -2745,8 +2746,7 @@ def instruction_in(line):
 def triage_records(issue):
     """The triage records of a loaded issue by anyone working on the repository, oldest first (find_comment's
     choice is the last)."""
-    return [c for c in issue["comments"]
-            if c["authorAssociation"] in TRUSTED_AUTHORS and c["body"].startswith(TRIAGE_MARK)]
+    return trusted_records(issue["comments"], TRIAGE_MARK, "authorAssociation")
 
 
 def priority_instruction(issue):
@@ -2857,6 +2857,17 @@ def held_priority(issue, held, r, triggers, status, next_step):
                          f"({names[level]}), and {why}; the owner decides")
 
 
+def priority_decision(issue, r, triggers, status, next_step, pending=False):
+    """The Priority of a loaded issue after an evaluation, as decide_priority() returns it: held_priority() for the
+    owner's instruction in its triage record (with pending, the full triage that makes the record: his pending
+    comment too), decide_priority() otherwise."""
+    held = priority_instruction(issue) or (pending and pending_instruction(issue))
+    if held:
+        return held_priority(issue, held, r, triggers, status, next_step)
+    return decide_priority(issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue), status, next_step,
+                           proj(issue).priorities)
+
+
 def keep_instructed(issue, run):
     """Priority mode without the model for an issue whose Priority the owner set in a session and whose owner has
     not written since (lifting()): a field with another value or none gets the instructed level (apply_priority),
@@ -2876,12 +2887,8 @@ def apply_priority(issue, r, cands, run, rec):
     issue without a triage record or without its Decisions table gets the rows in its ledger line instead. A kept
     value writes nothing; so does a Priority the owner set in a session whose field holds it (held_priority), and a
     change without a level (the field left as it is) writes the record and the ledger only."""
-    held, triggers = priority_instruction(issue), run.triggers.get(issue["key"], {})
-    if held:
-        level, rows, change = held_priority(issue, held, r, triggers, issue["status"], issue["next_step"])
-    else:
-        level, rows, change = decide_priority(issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue),
-                                              issue["status"], issue["next_step"], proj(issue).priorities)
+    level, rows, change = priority_decision(issue, r, run.triggers.get(issue["key"], {}), issue["status"],
+                                            issue["next_step"])
     if not change:
         return []
     found = find_comment(issue, TRIAGE_MARK)
