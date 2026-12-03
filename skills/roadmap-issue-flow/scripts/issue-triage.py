@@ -2345,9 +2345,13 @@ def apply_full(issue, r, cands, run, rec):
         status = REJECT_PROPOSED
     elif status == BACKLOG and outside_idea:
         status = NEEDS_DECISION
-    priority, priority_rows, priority_change = decide_priority(
-        issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"], owner_spoke(issue), status,
-        r["next_step"], proj(issue).priorities)
+    held, triggers = priority_instruction(issue), run.triggers.get(key, {})
+    if held:                                       # the owner's instruction in a session: its row goes on
+        priority, priority_rows, priority_change = held_priority(issue, held, r, triggers, status, r["next_step"])
+    else:
+        priority, priority_rows, priority_change = decide_priority(
+            issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue), status, r["next_step"],
+            proj(issue).priorities)
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
@@ -2658,13 +2662,101 @@ def record_with_priority(body, rows):
     return finish_body([body[:m.start(1)] + "\n".join(table) + "\n" + body[m.end(1):]])
 
 
+# the owner's instruction in a session (owner's decision of 03.12.2026, #46, #101): when the owner explicitly asks an
+# agent in a session to set an issue's Priority, the agent puts this row in place of the Priority row of the issue's
+# triage record (with_priority_instruction), then sets the field. Triage keeps that Priority until the owner's later
+# words in the thread say otherwise (held_priority). The row counts only as a whole line of the Decisions table of the
+# issue's triage record (the newest by anyone working on the repository, as find_comment picks it), and only when the
+# owner's account posted that record: model text never starts a line of a record (neutralise, cell), and bodies and
+# outside authors' comments are never read for it. The time is UTC, to the minute, so his later words can be told apart
+PRIORITY_INSTRUCTION = "Priority set by the owner's instruction in a session, {when} UTC: {name}"
+INSTRUCTION_TIME = "%d.%m.%Y %H:%M"
+INSTRUCTION_ROW_RE = re.compile(r"\| Priority \| \*\*([^|*\n]+)\*\* \| Priority set by the owner's instruction in a "
+                                r"session, (\d\d\.\d\d\.\d{4} \d\d:\d\d) UTC: ([^|*\n]+) \|")
+
+
+def instruction_row(name, when):
+    text = PRIORITY_INSTRUCTION.format(when=when.astimezone(timezone.utc).strftime(INSTRUCTION_TIME), name=name)
+    return f"| Priority | **{name}** | {text} |"
+
+
+def with_priority_instruction(body, name, when=None):
+    """For the agent the owner asked in a session to set an issue's Priority (SKILL.md): the body of the issue's
+    triage record with the instruction row in place of its Priority row, or None when the record has no Decisions
+    table. name is the board's option (e.g. "P1 now"); when, an aware datetime, defaults to now."""
+    if not (priority_level(name) and re.fullmatch(r"[^|*\n]+", name)):
+        raise ValueError(f"not a Priority option: {name!r}")
+    return record_with_priority(body, [instruction_row(name, when or datetime.now(timezone.utc))])
+
+
+def priority_instruction(issue):
+    """The owner's instruction in a loaded issue's triage record as (level, time, row), or None."""
+    records = [c for c in issue["comments"]
+               if c["authorAssociation"] in TRUSTED_AUTHORS and c["body"].startswith(TRIAGE_MARK)]
+    if not records or login(records[-1]["author"]) != proj(issue).owner:
+        return None
+    m = DECISIONS_RE.search(records[-1]["body"].replace("\r\n", "\n"))
+    for line in m.group(1).splitlines() if m else ():
+        x = INSTRUCTION_ROW_RE.fullmatch(line)
+        if x and x[1] == x[3] and priority_level(x[1]):
+            try:
+                when = datetime.strptime(x[2], INSTRUCTION_TIME).replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+            return priority_level(x[1]), when, line
+    return None
+
+
+def lifting(issue, held, triggers):
+    """The fired triggers that may change a Priority the owner set in a session (held: priority_instruction()): the
+    owner-comment trigger, when the owner wrote or edited a comment of his own (owner_comment) after the minute of
+    his instruction. A comment of that same minute counts as earlier: the instruction is kept."""
+    owner, after = proj(issue).owner, held[1] + timedelta(minutes=1)
+    later = any(owner_comment(c, owner) and datetime.fromisoformat(c["updatedAt"].replace("Z", "+00:00")) >= after
+                for c in issue["comments"])
+    return {k: v for k, v in triggers.items() if k == "owner-comment"} if later else {}
+
+
+def held_priority(issue, held, r, triggers, status, next_step):
+    """decide_priority() for an issue whose Priority the owner set in a session: an empty field gets the instructed
+    level; any other value stays and the row with it, unless the model's evaluation (r; None: none) changes it for
+    the owner's later words (lifting()), as decide_priority() does for that trigger alone."""
+    level, _, row = held
+    names = proj(issue).priorities
+    if issue["priority"] is None:
+        return level, [row], f"Priority none->{names[level]} (the owner's instruction in a session)"
+    later = lifting(issue, held, triggers)
+    if r and later:
+        decided = decide_priority(issue["priority"], r, later, issue["trusted"], owner_spoke(issue), status, next_step,
+                                  names)
+        if decided[0]:
+            return decided
+    return None, [row], None
+
+
+def keep_instructed(issue, held, run):
+    """Priority mode without the model for an issue whose Priority the owner set in a session: an empty field gets
+    the instructed level (apply_priority); the due triggers are taken unless the owner's later words wait for an
+    evaluation."""
+    rec = dict(ts=now_iso(), stage="priority", repo=issue["repo"], issue=issue["number"], title=issue["title"],
+               status=issue["status"], model=None)
+    changes = apply_priority(issue, None, {}, run, rec)
+    if not run.dry and not lifting(issue, held, run.triggers.get(issue["key"], {})):
+        remember(run.state, issue, evaluated=True)
+    if changes:
+        run.report.append(f"{issue['key']} [priority] {plain(issue['title'])}: {'; '.join(changes)}")
+
+
 def apply_priority(issue, r, cands, run, rec):
     """A changed Priority: the rows go into the record's Decisions table, then the ledger, then the field (last). An
     issue without a triage record or without its Decisions table gets the rows in its ledger line instead. A kept
-    value writes nothing."""
-    level, rows, change = decide_priority(issue["priority"], r, run.triggers.get(issue["key"], {}), issue["trusted"],
-                                          owner_spoke(issue), issue["status"], issue["next_step"],
-                                          proj(issue).priorities)
+    value writes nothing; so does a Priority the owner set in a session, unless its field is empty (held_priority)."""
+    held, triggers = priority_instruction(issue), run.triggers.get(issue["key"], {})
+    if held:
+        level, rows, change = held_priority(issue, held, r, triggers, issue["status"], issue["next_step"])
+    else:
+        level, rows, change = decide_priority(issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue),
+                                              issue["status"], issue["next_step"], proj(issue).priorities)
     if level is None:
         return []
     found = find_comment(issue, TRIAGE_MARK)
@@ -2673,7 +2765,7 @@ def apply_priority(issue, r, cands, run, rec):
         save_dry(issue, body or "\n".join(rows))
         return [change]
     changes = []
-    if body:
+    if body and body != found[1]:          # an instructed level filled in already stands in the record
         run.edit_record(issue, found[0], body)
         changes.append("triage comment updated")
     else:
@@ -3339,6 +3431,10 @@ def main():
                         notices.append(f"--only {key}: mode {mode} does not fit an {'open' if issue['open'] else 'closed'} issue")
                     continue
                 if over_limit(not issue["trusted"]):
+                    continue
+                held = mode == "priority" and priority_instruction(issue)
+                if held and (issue["priority"] is None or not lifting(issue, held, run.triggers.get(key, {}))):
+                    keep_instructed(issue, held, run)     # the owner set it in a session: no model needed
                     continue
                 cands, complete = ({}, False) if mode == "priority" else run.candidates(issue)
                 if mode == "relations" and complete and asks_reasons(state, key):

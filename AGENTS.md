@@ -45,7 +45,9 @@ Work on this repository follows the skill it contains: `skills/roadmap-issue-flo
 - Each item or bundle: own branch and worktree, tests that fail without the fix, a PR with
   `Closes #N`, gates ce-simplify-code then ce-code-review (ce-doc-review for documents), green CI.
 - Milestones, merging, closing and releases are the owner's decisions. Priority is set by triage,
-  and the owner steers it through urgency in the issue text.
+  and the owner steers it through urgency in the issue text; when he explicitly asks an agent in a
+  session to set an issue's Priority, the agent sets it and records his instruction in the issue's
+  triage record, and triage keeps it (skill, Hard rules, Priority).
 
 ## Checks
 
