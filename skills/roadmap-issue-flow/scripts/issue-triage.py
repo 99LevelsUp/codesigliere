@@ -771,7 +771,8 @@ def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
         asked = f"Linked without a reason (related already; give only a reason, never pick them):\n{asked}\n"
     source = "owner/collaborators only" if issue["trusted"] else "INCLUDES OUTSIDE CONTRIBUTORS"
     state = "open" if issue["open"] else f"closed ({issue['reason']}, {str(issue['closed_at'])[:10]})"
-    fired = "".join(f"\n- {k}: {what}" for k, what in (triggers or {}).items()) or " none"
+    fired = "".join(f"\n- {k}: {what}" for k, what in (triggers or {}).items()
+                    if k != INSTRUCTION_TRIGGER) or " none"         # that one needs no model (held_priority)
     begin, end = fence()
     text = f"""# {issue['key']}
 State: {state}; author: {issue['author']}; thread: {source}
@@ -3237,8 +3238,9 @@ def detect_changes(run, milestones):
 
 
 def take_baselines(run):
-    """First fingerprints, never a trigger, for open triaged leaves without one: lean loads, at most
-    BASELINES_PER_RUN a round and within the run budget, so a deploy or a lost state.json spreads over rounds."""
+    """First fingerprints for open triaged leaves without one: lean loads, at most BASELINES_PER_RUN a round and
+    within the run budget, so a deploy or a lost state.json spreads over rounds. They fire no trigger, except the
+    owner's instruction row, which needs no model: so an interrupted step 3 is finished for such an issue too."""
     issues = run.state["priority"]["issues"]
     new = [s for k, s in run.index.items()
            if triaged_leaf(s, run.state) and "print" not in issues.get(k, {})]
@@ -3247,6 +3249,8 @@ def take_baselines(run):
             break
         try:
             remember(run.state, load_issue(s["repo"], s["number"], lean=True))
+            if holds_row(issues[s["key"]]):
+                issues[s["key"]]["due"][INSTRUCTION_TRIGGER] = ISSUE_TRIGGERS[INSTRUCTION_TRIGGER]
         except Outage:
             raise
         except RuntimeError as e:

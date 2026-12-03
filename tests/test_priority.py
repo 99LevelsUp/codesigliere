@@ -1213,6 +1213,13 @@ class InstructionRound(RoundTest):
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
         r = self.round("--max", "0")
         self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
+
+    def test_a_leaf_again_never_reads_the_umbrella_write_as_the_owner_s(self):
+        """The review's case (pass 3, F3): triage's umbrella write came after the row's minute; with the row still
+        there, a leaf again would call it the owner's change on the board."""
+        self.instructed(**{"Next step": "Ideate"})
+        self.split("P3 later")
+        self.round("--max", "0")
         self.gh.issue("a#1")["subs"].clear()             # the sub-issue moves away: a leaf again
         self.gh.issue("a#3")["parent"] = None
         self.gh.edit_issue("a#1", body="Parser work, one piece again.")
@@ -1222,6 +1229,26 @@ class InstructionRound(RoundTest):
         self.assertNotIn("on the board", r.report + record)
         self.assertNotIn(ROW, record)
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+
+    def test_a_dry_run_of_an_umbrella_ends_nothing(self):
+        self.instructed(**{"Next step": "Ideate"})
+        self.split("P3 later")
+        r = self.round("--max", "0", "--dry-run")
+        self.assertEqual(r.writes, [])
+        self.assertIn("the owner's instruction in a session (P1 now) ended", r.report)
+        self.assertIn(ROW, table(self.gh.comment("a#1", t.TRIAGE_MARK)))
+        with open(os.path.join(t.HOME, "dry", "a-1.md")) as f:
+            self.assertIn(ENDED_ROW, f.read())
+
+    def test_a_row_seen_at_first_sight_is_finished_too(self):
+        """An issue without a print (a lost state.json) gets its baseline; a row in it fires its trigger, which needs
+        no model, so an interrupted step 3 is still finished."""
+        self.leaf(1, record=INSTRUCTED, Priority="P3 later")
+        self.checked("a#1")
+        r = self.round()
+        self.assertEqual(self.due(r), {"a#1": {"priority-instruction"}})
+        r = self.round()
+        self.assertEqual((self.model.calls, self.gh.fields("a#1")["Priority"], self.due(r)), ([], "P1 now", {}))
 
     def test_an_umbrella_with_nothing_else_to_change_ends_it_too(self):
         """Its fields already match its sub-issues: the issue's print, which holds the row, has it loaded."""
@@ -1340,23 +1367,24 @@ class InstructionRound(RoundTest):
     def test_a_stale_print_does_not_bring_a_model_call_past_the_limits(self):
         """The slot-free choice rests on the issue's print (its record held the row when last seen). When the loaded
         issue holds none, it needs the model: it waits, and its print is set right for the next round."""
-        self.leaf(1)
-        self.checked("a#1")
+        keys = [f"a#{n}" for n in range(10, 10 + t.PRIORITY_PER_RUN)]
+        for n in (1, *range(10, 10 + t.PRIORITY_PER_RUN)):
+            self.leaf(n)
+            self.model.results[f"a#{n}"] = judged("P1", "strategy", "strategy-file")
+        self.checked("a#1", *keys)
         self.round()
         with open(t.STATE) as f:
             state = json.load(f)
         state["priority"]["issues"]["a#1"]["print"]["priority-instruction"] = "0123456789abcdef"
         with open(t.STATE, "w") as f:
             json.dump(state, f)
-        self.spend(all_=t.DAILY_USD_LIMIT)
         self.gh.commit_strategy("a")
-        self.model.results["a#1"] = judged("P1", "strategy", "strategy-file")
         r = self.round()
-        self.assertEqual(self.model.calls, [])
+        self.assertEqual([c["keys"] for c in self.model.calls], [keys])
         self.assertEqual((self.due(r), r.state["priority"]["issues"]["a#1"]["print"]["priority-instruction"]),
                          ({"a#1": {"strategy-file"}}, None))
-        self.spend()
         self.round()
+        self.assertEqual(self.model.calls[-1]["keys"], ["a#1"])
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
 
     def test_a_restored_value_clears_the_issue_s_failures(self):
@@ -1522,6 +1550,19 @@ class InstructionFullTriage(RoundTest):
             harness.run_round(self.gh, self.model)
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
         self.assertIn(ROW, table(self.record()))
+
+    def test_the_row_s_trigger_is_not_in_the_model_s_context(self):
+        """It needs no model: named by the model, it would only waste the owner's words."""
+        self.reset_with(Priority="P1 now")
+        self.gh._clock = 3600
+        self.gh.add_comment("a#1", "Not urgent any more.")
+        self.model.results["a#1"] = evaluated(priority="P3", basis="owner", trigger="owner-comment")
+        with fired({"a#1": {"owner-comment": "the owner added or changed a comment",
+                            "priority-instruction": "the owner's instruction in a session was recorded"}}):
+            harness.run_round(self.gh, self.model)
+        head = self.model.calls[0]["context"]["a-1.md"].split(FENCE)[0]
+        self.assertIn("- owner-comment: the owner added or changed a comment", head)
+        self.assertNotIn("priority-instruction", head)
 
     def test_reject_sets_no_priority_and_the_row_waits(self):
         """Pass 3, F6: a full re-triage that proposes Reject leaves an empty field empty and keeps the row."""
