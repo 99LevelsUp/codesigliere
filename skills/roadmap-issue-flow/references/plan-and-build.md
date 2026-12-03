@@ -24,10 +24,9 @@ a bundle is Ready (analysed) and its requirements docs sit in
    row (step Plan) + ledger line + Estimate field per member, a `plan`
    comment on the founding issue, and move members to In progress (Planned)
    once the owner agrees.
-6. Live-skill drift found by the review: carry it into the repo the same
-   day, verbatim as its own commit, in a PR (AGENTS.md; SKILL.md Source).
-   When that PR is not the bundle's own, rebase the bundle branch on main
-   after it is merged, so the plan's skill line references stay valid.
+6. Live-skill drift found by the review: with the live skill locked (#108)
+   there should be none; if there is, show the owner the diff and ask him
+   (SKILL.md Source), never carry it silently.
 
 ## Build (owner: through an orchestrator with subagents)
 This is the orchestrator used for bundle #46. How demanding steps choose
@@ -170,5 +169,5 @@ The units the orchestrator stops before are run by Hermes, sequentially.
    ce-doc-review of the changed skill docs (report-only, code-vs-doc claims
    verified), and the plan's follow-up issues. Before filing a deferred item,
    search open issues: when one already covers it, comment there instead.
-9. Carry any live-skill drift into the bundle branch as its own verbatim
-   commit before the PR (deploy follows the merge), then the PR.
+9. Before the PR, check that the live skill still equals main (`diff -r`;
+   it is locked, #108); a difference goes to the owner before the PR.

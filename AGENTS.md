@@ -28,9 +28,12 @@ This repository is the source of truth. Hermes runs live copies:
 
 - Never change a live copy by hand. Change the repo, go through the flow (issue, branch, PR,
   gates), merge, then run `tools/deploy.sh` on the main checkout.
-- When Hermes learns something during a task and patches the live skill (`skill_manage`), the
-  change is carried into this repo in a PR the same day. `tools/deploy.sh` refuses to overwrite a
-  live copy that differs from the last deployed commit, so such drift cannot be lost silently.
+- The live skill is locked (`hermes curator lock roadmap-issue-flow`; owner's decision of
+  03.12.2026, #108): no agent changes it, neither in a session nor in Hermes's background skill
+  review; only `tools/deploy.sh` writes it, and only the owner can unlock it. A lesson Hermes learns
+  about this agent system becomes an issue in this repo; a lesson about another topic (e.g. reading
+  e-mail) stays in Hermes's own skills and never comes here. `tools/deploy.sh` still refuses to
+  overwrite a live copy that differs from the last deployed commit: treat such drift as a fault.
 - Lessons go into the skill, a test or a check in this repo, not into agent memory.
 
 ## Process
