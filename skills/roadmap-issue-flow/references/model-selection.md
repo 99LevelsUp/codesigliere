@@ -125,17 +125,22 @@ estimate ranges.
 
 ## The duplicate judge (#39)
 
-- Model and effort: opus high (`JUDGE_MODEL`, `JUDGE_EFFORT`), by the owner's decision of 01.12.2026
-  (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243): model selection
-  only collects data for now, so the judge runs with a strong model and the higher cost is accepted.
+- Model and effort: sonnet high (`JUDGE_MODEL`, `JUDGE_EFFORT`), by the owner's decision of 03.12.2026
+  (relayed on #39, #46 and #101), taken from bake-off 1 of 03.12.2026 (raw data and report
+  `bakeoff-1.md` under `~/.hermes/data/codesigliere/judge/`): haiku, sonnet and opus high on 53
+  labelled pairs, twice each. Sonnet and opus gave the same verdicts (no false positive, recall 0.90,
+  the only miss a debatable overlap pair) at 0.0068 against 0.0143 USD per pair; haiku returned
+  malformed answers in 4 of 58 calls. It replaces opus high of 01.12.2026
+  (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243).
 - Observations: every judge call outside a dry run appends one line to the model statistics (model,
   effort, cost, pair keys, verdicts). They feed the later evaluation (#68, #79); the general procedure
   above stays as it is.
-- Calibration (02.12.2026, calls outside triage, raw outputs under `~/.hermes/data/codesigliere/judge/`):
+- Calibration (02.12.2026, opus high, calls outside triage, raw outputs under `~/.hermes/data/codesigliere/judge/`):
   three trusted pairs in one call 0.055 USD; an outside pair alone with an injection canary 0.016 USD
   (verdict unchanged, the injected instructions ignored); eight real pairs 0.059 USD; eight synthetic
   pairs at the 6000-character cap 0.35 USD uncached (stopped by the 0.30 cap) and 0.061 USD cached.
   Open issues are at most 3542 characters today.
-- Per-call cap: `JUDGE_CALL_USD` 0.70 USD for a call of trusted pairs, twice the calibration's largest cost;
+- Per-call cap: `JUDGE_CALL_USD` 0.70 USD for a call of trusted pairs, twice the opus calibration's largest cost;
   `JUDGE_OUTSIDE_CALL_USD` 0.30 USD for a pair with outside text, judged alone (owner's decision of 02.12.2026, #39:
-  the calibration's outside pair cost 0.016 USD, and three such calls fit the outside share of 1.0 USD).
+  the calibration's outside pair cost 0.016 USD, and three such calls fit the outside share of 1.0 USD). Both caps
+  stay with sonnet: its largest call in bake-off 1 cost 0.024 USD, its outside call 0.009 USD on average.

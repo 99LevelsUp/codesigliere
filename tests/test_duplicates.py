@@ -370,8 +370,8 @@ class Calls(DuplicateTest):
 
         def flag(name):
             return cmd[cmd.index(name) + 1]
-        self.assertEqual((t.JUDGE_MODEL, t.JUDGE_EFFORT), ("opus", "high"))
-        self.assertEqual((flag("--model"), flag("--effort"), flag("--tools")), ("opus", "high", ""))
+        self.assertEqual((t.JUDGE_MODEL, t.JUDGE_EFFORT), ("sonnet", "high"))
+        self.assertEqual((flag("--model"), flag("--effort"), flag("--tools")), ("sonnet", "high", ""))
         self.assertEqual(flag("--max-budget-usd"), str(t.JUDGE_CALL_USD))
         self.assertIn("--restricted", cmd)
         self.assertFalse({"--add-dir", "--allowedTools"} & set(cmd))
@@ -740,7 +740,7 @@ class Observations(DuplicateTest):
         self.assertEqual(len(lines), 2)
         for line in lines:
             self.assertEqual((line["step"], line["model"], line["effort"], line["issue"], line["cost_usd"]),
-                             ("duplicate-judge", "opus", "high", "a#10", 0.05))
+                             ("duplicate-judge", "sonnet", "high", "a#10", 0.05))
         self.assertEqual(sorted(line["outside"] for line in lines), [False, True])
         self.assertEqual(verdicts(lines), {("a#3", "a#10"): True, ("a#4", "a#10"): False})
 

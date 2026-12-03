@@ -129,12 +129,16 @@ BASELINES_PER_RUN = 20         # first fingerprints of issues a round loads: a d
 STAMP_COMMENTS = 30            # comments whose updatedAt counts in an issue's stamp: an edit may not move the issue's
 # the duplicate check (#39): its switch also keeps "a duplicate of another open issue" among the Reject reasons while off
 DUPLICATE_CHECK = True
-JUDGE_MODEL, JUDGE_EFFORT = "opus", "high"     # the pair judge (owner's decision of 01.12.2026)
+# the pair judge: sonnet high by the owner's decision of 03.12.2026 (#39, #46, #101), replacing opus high of
+# 01.12.2026; bake-off 1 of 03.12.2026: sonnet and opus high gave the same verdicts, sonnet at 0.0068 USD per pair
+# against opus's 0.0143
+JUDGE_MODEL, JUDGE_EFFORT = "sonnet", "high"
 JUDGE_TIMEOUT_S = 240          # one judge call; while the check is on, the last wave leaves this much more time
-JUDGE_CALL_USD = 0.70          # per-call cap of the judge for trusted pairs (twice the calibration's largest,
-                               # 02.12.2026); also its worst case charged before each call
-# per-call cap of a pair with outside text, judged alone (owner's decision of 02.12.2026, #39; calibration 0.016 USD per
-# outside pair): three such calls fit the outside share
+JUDGE_CALL_USD = 0.70          # per-call cap of the judge for trusted pairs (twice the opus calibration's largest,
+                               # 02.12.2026; kept for sonnet, whose largest call in bake-off 1 cost 0.024 USD); also
+                               # its worst case charged before each call
+# per-call cap of a pair with outside text, judged alone (owner's decision of 02.12.2026, #39; the opus calibration's
+# outside pair cost 0.016 USD, sonnet's mean outside call in bake-off 1 0.009 USD): three such calls fit the outside share
 JUDGE_OUTSIDE_CALL_USD = 0.30
 PAIRS_PER_ISSUE = 8            # pairs judged for one issue; the record says when the cap left candidates out
 # of them with outside text, each its own call: as many as the outside share holds, so a check judged all or none
