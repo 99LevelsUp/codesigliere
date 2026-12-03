@@ -174,11 +174,15 @@ DUPLICATE_MARKING = "Duplicate of #{number}"
 DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % re.escape(MARK_PREFIX), re.I)
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
 # of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
-# owner's newest words. The ids reach the model's context, which states them before the untrusted text.
+# owner's newest words, or the owner's instruction in a session in its record (INSTRUCTION_TRIGGER: it brings no model
+# call, held_priority() finishes the field). The ids reach the model's context, which states them before the untrusted
+# text.
+INSTRUCTION_TRIGGER = "priority-instruction"
 ISSUE_TRIGGERS = {"title-body": "the issue's title or body changed",
                   "issue-milestone": "the issue's milestone changed",
                   "step-record": "a step record of the flow was added or changed",
-                  "owner-comment": "the owner added or changed a comment"}
+                  "owner-comment": "the owner added or changed a comment",
+                  INSTRUCTION_TRIGGER: "the owner's instruction in a session was recorded"}
 
 HOME = os.path.expanduser("~/.hermes/data/issue-triage")
 CONFIG = os.path.join(HOME, "config.json")
@@ -2814,7 +2818,7 @@ def held_priority(issue, held, r, triggers, status, next_step):
     names = proj(issue).priorities
     current = issue["priority"]
     later = lifting(issue, held, triggers)
-    if r and later and current is not None:
+    if r and later:
         decided = decide_priority(current, r, later, issue["trusted"], owner_spoke(issue), status, next_step, names)
         if decided[0]:
             return decided
@@ -2840,6 +2844,7 @@ def keep_instructed(issue, run):
     rec = dict(ts=now_iso(), stage="priority", repo=issue["repo"], issue=issue["number"], title=issue["title"],
                status=issue["status"], model=None)
     changes = apply_priority(issue, None, {}, run, rec)
+    run.state["fails"].pop(issue["key"], None)
     if not run.dry:
         remember(run.state, issue, evaluated=True)
     if changes:
@@ -3030,9 +3035,10 @@ def owner_spoke(issue):
 
 def fingerprint(issue):
     """What the issue-level triggers watch, by trigger id: the title and body, the milestone, the newest step record
-    (a marker comment by the owner or a collaborator) and the newest comment of the project's owner without a marker.
-    Triage's own comments (record, closing record, estimate history, duplicate marking) are left out, so its writes
-    never trigger."""
+    (a marker comment by the owner or a collaborator), the newest comment of the project's owner without a marker
+    and the instruction row of its triage record (priority_instruction()). Triage's own comments (record, closing
+    record, estimate history, duplicate marking) are left out, so its writes never trigger; triage carries the row
+    word for word or replaces it, and a row that is gone fires nothing (detect_changes)."""
     step = words = None
     for c in issue["comments"]:
         body = c["body"]
@@ -3043,8 +3049,9 @@ def fingerprint(issue):
                 step = body
         elif owner_comment(c, proj(issue).owner):
             words = body
+    held = priority_instruction(issue)
     return {"title-body": digest(f"{issue['title']}\n{issue['body']}"), "issue-milestone": issue["milestone"],
-            "step-record": digest(step), "owner-comment": digest(words)}
+            "step-record": digest(step), "owner-comment": digest(words), INSTRUCTION_TRIGGER: digest(held and held[2])}
 
 
 def watch(state, key):
@@ -3073,6 +3080,14 @@ def ripe(triggers, entry):
     if set(triggers) != {"title-body"} or not entry.get("outside") or "evaluated" not in entry:
         return True
     return datetime.now(timezone.utc) - datetime.fromisoformat(entry["evaluated"]) >= timedelta(hours=OUTSIDE_TEXT_HOURS)
+
+
+def instructed(entry):
+    """Whether an issue's Priority state (its watch() entry, or None) says that priority mode needs no model for it:
+    its record held the owner's instruction when last seen, and his later words are not due (lifting()). Such an issue
+    takes no PRIORITY_PER_RUN slot and no cost check (keep_instructed); main() checks the loaded issue again."""
+    return bool(entry and (entry.get("print") or {}).get(INSTRUCTION_TRIGGER)) and \
+        "owner-comment" not in entry.get("due", {})
 
 
 def wants_priority(s, run):
@@ -3138,7 +3153,8 @@ def detect_changes(run, milestones):
             log(f"{key}: loading it for change detection failed: {e}")
             continue
         before, after = entry["print"], fingerprint(issue)
-        changed = {t: what for t, what in ISSUE_TRIGGERS.items() if after[t] != before[t]}
+        changed = {t: what for t, what in ISSUE_TRIGGERS.items()     # a row that is gone is triage's own write
+                   if after[t] != before[t] and (after[t] or t != INSTRUCTION_TRIGGER)}
         remember(run.state, issue)
         entry["due"].update(changed)
         if changed:
@@ -3471,7 +3487,7 @@ def main():
 
     run = Run(state, args.dry_run, report=report, notices=notices, spend=charge, over_limit=over_limit,
               outages=outages)
-    work, merge_only, dup_keys, mirrored = [], [], [], False
+    work, merge_only, dup_keys, mirrored, free = [], [], [], False, set()
     try:
         configure(args.config, state, notices)
         index, milestones = list_index()
@@ -3505,17 +3521,20 @@ def main():
                         todo[mode].append(s)
             for mode in ("full", "priority"):
                 todo[mode].sort(key=lambda s: not s["author_trusted"])
-            del todo["priority"][PRIORITY_PER_RUN:]
+            no_model = [s for s in todo["priority"] if instructed(state["priority"]["issues"].get(s["key"]))]
+            todo["priority"] = no_model + [s for s in todo["priority"] if s not in no_model][:PRIORITY_PER_RUN]
+            free = {("priority", s["repo"], s["number"]) for s in no_model}
             keys = [(mode, s["repo"], s["number"]) for mode in MODES for s in todo[mode]]
             if DUPLICATE_CHECK:          # the backfill, after the other work (39-R18)
                 dup_keys = [k for k, s in index.items() if dup_due(s, state) and not quarantined(state, k)]
         keys = keys[: args.max]
-        if keys and not over_limit():
+        paid = [k for k in keys if k not in free]
+        if paid and not over_limit():
             refresh_mirrors()
             mirrored = True
-        elif keys:
+        elif paid:
             limit_notice()
-            keys = []
+            keys = [k for k in keys if k in free]
         for mode, repo, n in keys:
             if time.time() > DEADLINE - MODEL_TIMEOUT_S:
                 break
@@ -3531,11 +3550,14 @@ def main():
                     if args.only:
                         notices.append(f"--only {key}: mode {mode} does not fit an {'open' if issue['open'] else 'closed'} issue")
                     continue
-                if over_limit(not issue["trusted"]):
-                    continue
                 held = mode == "priority" and priority_instruction(issue)
                 if held and not lifting(issue, held, run.triggers.get(key, {})):
                     keep_instructed(issue, run)     # the owner set it in a session: no model needed
+                    continue
+                if (mode, repo, n) in free:         # its print was stale: no row; the model, in a later round
+                    state["priority"]["issues"][key]["print"][INSTRUCTION_TRIGGER] = None
+                    continue
+                if over_limit(not issue["trusted"]):
                     continue
                 cands, complete = ({}, False) if mode == "priority" else run.candidates(issue)
                 if mode == "relations" and complete and asks_reasons(state, key):
