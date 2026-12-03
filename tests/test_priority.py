@@ -1109,6 +1109,18 @@ class InstructionRound(RoundTest):
         self.assertIn("Priority none->P1 now (the owner's instruction in a session)", r.report)
         self.assertEqual(table(self.gh.comment("a#1", t.TRIAGE_MARK)).count(ROW), 1)
 
+    def test_a_field_that_differs_from_the_row_is_set_to_it_without_a_model_call(self):
+        """The agent writes the row first and the field last: an interrupted write (or any other value) is
+        finished by triage, as an interrupted run of its own is."""
+        self.instructed(Priority="P3 later")
+        self.gh.commit_strategy("a")
+        r = self.round()
+        self.assertEqual((self.model.calls, self.gh.fields("a#1")["Priority"]), ([], "P1 now"))
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)],
+                         [("ledger", "a#1", "priority"), ("field", "a#1", "Priority", "P1 now")])
+        self.assertIn("Priority P3 later->P1 now (the owner's instruction in a session)", r.report)
+        self.assertEqual(self.due(r), {})
+
     def test_a_dry_run_fills_nothing(self):
         self.leaf(1, record=INSTRUCTED, Priority=None)
         self.checked("a#1")
@@ -1173,13 +1185,26 @@ class InstructionFullTriage(RoundTest):
                 self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
                 self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [ROW])
 
-    def test_an_empty_field_gets_the_instructed_value(self):
+    def test_an_empty_or_other_field_gets_the_instructed_value(self):
+        for was, fields in (("none", {}), ("P3 later", {"Priority": "P3 later"})):
+            with self.subTest(was=was):
+                self.setUp()
+                self.reset_with(**fields)
+                self.model.results["a#1"] = evaluated(priority="P3")
+                r = harness.run_round(self.gh, self.model)
+                self.assertEqual(self.field_writes(r),
+                                 [("Estimate", 60), ("Priority", "P1 now"), ("Next step", "Brainstorm")])
+                self.assertIn(ROW, table(self.record()))
+                self.changed(r, f"Priority {was}->P1 now (the owner's instruction in a session)")
+
+    def test_an_empty_field_gets_the_instructed_value_before_any_evaluation(self):
         self.reset_with()
-        self.model.results["a#1"] = evaluated(priority="P3")
-        r = harness.run_round(self.gh, self.model)
-        self.assertEqual(self.field_writes(r), [("Estimate", 60), ("Priority", "P1 now"), ("Next step", "Brainstorm")])
-        self.assertIn(ROW, table(self.record()))
-        self.changed(r, "Priority none->P1 now (the owner's instruction in a session)")
+        self.gh._clock = 3600
+        self.gh.add_comment("a#1", "Not urgent any more.")
+        self.model.results["a#1"] = evaluated(priority="P3", basis="owner", trigger="owner-comment")
+        with fired({"a#1": {"owner-comment": "the owner added or changed a comment"}}):
+            harness.run_round(self.gh, self.model)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
 
     def test_the_owner_s_later_words_let_the_model_change_it(self):
         self.reset_with(Priority="P1 now")

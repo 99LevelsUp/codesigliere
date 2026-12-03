@@ -110,9 +110,9 @@ estimate ranges.
 - Owner's decision of 01.12.2026
   (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243):
   model selection only collects data for now (weeks or months, dozens of
-  observations; the evaluation comes later, #68, #79), and the owner accepts
-  a somewhat higher cost meanwhile. It covered two things: the duplicate
-  judge's model (opus high, replaced by sonnet high on 03.12.2026, see The
+  observations; the evaluation comes later, #68, #79). It covered two
+  things: the duplicate judge's model (opus high, its higher cost accepted
+  for judging model quality; replaced by sonnet high on 03.12.2026, see The
   duplicate judge) and bundle #46 shipping as one PR without waiting for a
   model selection. How demanding steps (ideation, brainstorm, plan, review,
   implementation) choose their models and efforts is pending in #101

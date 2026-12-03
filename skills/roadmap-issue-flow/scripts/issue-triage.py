@@ -2719,30 +2719,32 @@ def lifting(issue, held, triggers):
 
 
 def held_priority(issue, held, r, triggers, status, next_step):
-    """decide_priority() for an issue whose Priority the owner set in a session: an empty field gets the instructed
-    level; any other value stays and the row with it, unless the model's evaluation (r; None: none) changes it for
-    the owner's later words (lifting()), as decide_priority() does for that trigger alone."""
+    """decide_priority() for an issue whose Priority the owner set in a session: the field gets the instructed level
+    when it holds another value or none (the agent writes the row first and the field last, so an interrupted write
+    is finished here), and the row stays, unless the model's evaluation (r; None: none) changes the value for the
+    owner's later words (lifting()), as decide_priority() does for that trigger alone."""
     level, _, row = held
     names = proj(issue).priorities
-    if issue["priority"] is None:
-        return level, [row], f"Priority none->{names[level]} (the owner's instruction in a session)"
     later = lifting(issue, held, triggers)
-    if r and later:
+    if r and later and issue["priority"] is not None:
         decided = decide_priority(issue["priority"], r, later, issue["trusted"], owner_spoke(issue), status, next_step,
                                   names)
         if decided[0]:
             return decided
+    if issue["priority"] != level:
+        was = names.get(issue["priority"], "none")
+        return level, [row], f"Priority {was}->{names[level]} (the owner's instruction in a session)"
     return None, [row], None
 
 
-def keep_instructed(issue, held, run):
-    """Priority mode without the model for an issue whose Priority the owner set in a session: an empty field gets
-    the instructed level (apply_priority); the due triggers are taken unless the owner's later words wait for an
-    evaluation."""
+def keep_instructed(issue, run):
+    """Priority mode without the model for an issue whose Priority the owner set in a session and whose owner has
+    not written since (lifting()): a field with another value or none gets the instructed level (apply_priority),
+    and the due triggers are taken."""
     rec = dict(ts=now_iso(), stage="priority", repo=issue["repo"], issue=issue["number"], title=issue["title"],
                status=issue["status"], model=None)
     changes = apply_priority(issue, None, {}, run, rec)
-    if not run.dry and not lifting(issue, held, run.triggers.get(issue["key"], {})):
+    if not run.dry:
         remember(run.state, issue, evaluated=True)
     if changes:
         run.report.append(f"{issue['key']} [priority] {plain(issue['title'])}: {'; '.join(changes)}")
@@ -2769,7 +2771,7 @@ def apply_priority(issue, r, cands, run, rec):
     if body and body != found[1]:          # an instructed level filled in already stands in the record
         run.edit_record(issue, found[0], body)
         changes.append("triage comment updated")
-    else:
+    elif not body:
         log(f"{issue['key']}: no triage record with a Decisions table; the Priority rows go to the ledger")
     changes.append(change)
     rec.update(priority=level, rows=rows)
@@ -3434,8 +3436,8 @@ def main():
                 if over_limit(not issue["trusted"]):
                     continue
                 held = mode == "priority" and priority_instruction(issue)
-                if held and (issue["priority"] is None or not lifting(issue, held, run.triggers.get(key, {}))):
-                    keep_instructed(issue, held, run)     # the owner set it in a session: no model needed
+                if held and not lifting(issue, held, run.triggers.get(key, {})):
+                    keep_instructed(issue, run)     # the owner set it in a session: no model needed
                     continue
                 cands, complete = ({}, False) if mode == "priority" else run.candidates(issue)
                 if mode == "relations" and complete and asks_reasons(state, key):
