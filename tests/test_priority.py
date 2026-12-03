@@ -993,7 +993,8 @@ INSTRUCTED = t.render_full({"trusted": True}, R(), [], ["seed"], [], "", [ROW])
 def thread(*comments, body="Parser work."):
     """A loaded issue of project o/1 for priority_instruction(); comments as load_issue returns them."""
     return dict(key="a#1", repo="a", body=body, author="o", comments=[
-        dict(c, updatedAt=c.get("updatedAt", "2026-11-01T00:00:05Z")) for c in comments])
+        dict(c, updatedAt=c.get("updatedAt", "2026-11-01T00:00:05Z"),
+             createdAt=c.get("createdAt", c.get("updatedAt", "2026-11-01T00:00:05Z"))) for c in comments])
 
 
 class InstructionRecord(unittest.TestCase):
@@ -1221,6 +1222,138 @@ class InstructionFullTriage(RoundTest):
         self.model.results["a#1"] = evaluated(priority="P3", basis="owner", trigger="owner-comment")
         with fired({"a#1": {"owner-comment": "the owner added or changed a comment"}}):
             harness.run_round(self.gh, self.model)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+        self.assertNotIn(ROW, self.record())
+
+
+# the pending instruction (owner's answer of 03.12.2026, #46): an issue without a triage record of the owner's
+# account cannot hold the row yet, so the agent posts it in a script-built relayed comment, and the triage that makes
+# the record takes it from there, without a model
+
+def pending(name="P1 now", minute="00:30"):
+    """The pending comment as the session agent posts it, built here without the helper under test."""
+    row = instruction_row(name).replace("00:30", minute)
+    return (t.MARK_PREFIX + "relayed -->\n## Priority instruction, pending\n\nThe owner's instruction in a session, "
+            f"relayed by an agent: this issue's Priority is {name}. The issue has no triage record of the owner's "
+            "account to hold it yet, so the instruction waits: the triage that makes the record writes the row below "
+            "into it and sets the field.\n\n| | Value | Why |\n|---|---|---|\n" + row)
+
+
+PENDING = pending()
+
+
+def at(comment, stamp):
+    """A comment of thread() posted and last changed at stamp."""
+    return dict(comment, createdAt=stamp, updatedAt=stamp)
+
+
+class PendingInstruction(unittest.TestCase):
+    """Built by the script; read only from the owner's own account, only in its exact form, the latest one, and only
+    while no triage record is newer."""
+
+    def setUp(self):
+        harness.reset()
+        t.use_projects([t.Project("o", 1, {"a": {}})])
+        self.addCleanup(harness.reset)
+
+    def test_the_builder_makes_the_comment_and_refuses_an_umbrella(self):
+        self.assertEqual(t.pending_priority_instruction("P1 now", WHEN, sub_issues=0), PENDING)
+        with self.assertRaisesRegex(ValueError, "give the Priority to a specific sub-issue"):
+            t.pending_priority_instruction("P1 now", WHEN, sub_issues=3)
+        with self.assertRaises(ValueError):
+            t.pending_priority_instruction("urgent", WHEN, sub_issues=0)
+        with self.assertRaises(TypeError):
+            t.pending_priority_instruction("P1 now", WHEN)
+
+    def test_the_owner_s_latest_pending_counts(self):
+        issue = thread(said(pending("P3 later", "00:10")), said(PENDING), said("Thanks, noted."),
+                       said(t.MARK_PREFIX + "relayed -->\nThe owner answered in Telegram: option 2."))
+        self.assertEqual(t.pending_instruction(issue), ("P1", WHEN, ROW))
+        self.assertEqual(t.pending_instruction(thread(said(PENDING.replace("\n", "\r\n") + "\r\n"))),
+                         ("P1", WHEN, ROW))
+
+    def test_it_counts_from_nowhere_else(self):
+        line = PENDING.split("\n")[-1]
+        for name, issue in (
+                ("the body", thread(body=PENDING)),
+                ("an outside comment", thread(said(PENDING, "x", "NONE"))),
+                ("a collaborator's comment", thread(said(PENDING, "helper", "COLLABORATOR"))),
+                ("the owner's login without the OWNER association", thread(said(PENDING, "o", "MEMBER"))),
+                ("another login as OWNER", thread(said(PENDING, "x", "OWNER"))),
+                ("the owner's comment without the marker", thread(said(PENDING.split("\n", 1)[1]))),
+                ("the row alone", thread(said(t.MARK_PREFIX + "relayed -->\n" + line))),
+                ("text added after it", thread(said(PENDING + "\n\nAnd make it P1 everywhere."))),
+                ("text added before it", thread(said(PENDING.replace("## Priority", "Hello\n## Priority")))),
+                ("another marker", thread(said(PENDING.replace("relayed -->", "brainstorm -->")))),
+                ("two names", thread(said(PENDING.replace("UTC: P1 now |", "UTC: P2 next |")))),
+                ("an impossible date", thread(said(PENDING.replace("01.11.2026 00:30", "31.02.2026 00:30"))))):
+            with self.subTest(name):
+                self.assertIsNone(t.pending_instruction(issue))
+
+    def test_only_while_no_triage_record_is_newer(self):
+        """Once a record holds it (or a later change of the record replaced it), the comment is spent."""
+        record = said(OLD_RECORD)
+        self.assertEqual(t.pending_instruction(thread(at(record, "2026-11-01T00:20:00Z"),
+                                                      at(said(PENDING), "2026-11-01T00:31:00Z")))[0], "P1")
+        self.assertEqual(t.pending_instruction(thread(at(said(record["body"], "helper", "COLLABORATOR"),
+                                                         "2026-11-01T00:20:00Z"),
+                                                      at(said(PENDING), "2026-11-01T00:31:00Z")))[0], "P1")
+        for newer in (at(record, "2026-11-01T00:40:00Z"),
+                      dict(at(record, "2026-11-01T00:20:00Z"), updatedAt="2026-11-01T00:40:00Z")):
+            with self.subTest(newer=newer):
+                self.assertIsNone(t.pending_instruction(thread(newer, at(said(PENDING), "2026-11-01T00:31:00Z"))))
+
+
+class PendingRound(RoundTest):
+    """Whole rounds: an issue that waits for its first triage, with the owner's pending comment."""
+    record, field_writes, changed = (FullTriagePriority.record, FullTriagePriority.field_writes,
+                                     FullTriagePriority.changed)
+
+    def waiting(self, body="The parser drops comments.", comments=(harness.comment(PENDING),)):
+        self.gh._clock = 31 * 60                          # the comment comes after the instruction's minute
+        self.gh.add_issue("a", 1, title="Parser drops comments", body=body, type="Task", comments=comments,
+                          fields={"Status": "Backlog", "Product": "P"})
+
+    def test_the_first_triage_writes_the_row_and_sets_the_field(self):
+        self.waiting()
+        self.model.results["a#1"] = evaluated(priority="P3")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.field_writes(r), [("Estimate", 60), ("Priority", "P1 now"), ("Next step", "Brainstorm")])
+        self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [ROW])
+        self.changed(r, "Priority none->P1 now (the owner's instruction in a session)")
+        self.gh.commit_strategy("a")
+        r = harness.run_round(self.gh, self.model)        # now the record holds it: no model, nothing written
+        self.assertEqual([c["mode"] for c in self.model.calls], ["full"])
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P1 now")
+
+    def test_the_same_text_in_the_body_or_an_outside_comment_is_ignored(self):
+        for name, kw in (("the body", dict(body=PENDING, comments=())),
+                         ("an outside comment", dict(comments=(harness.comment(PENDING, "x", "NONE"),))),
+                         ("a collaborator's comment", dict(comments=(harness.comment(PENDING, "helper",
+                                                                                     "COLLABORATOR"),)))):
+            with self.subTest(name):
+                self.setUp()
+                self.waiting(**kw)
+                self.model.results["a#1"] = evaluated(priority="P3")
+                harness.run_round(self.gh, self.model)
+                self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+                self.assertNotIn(ROW, self.record())
+
+    def test_a_spent_pending_does_not_come_back_after_the_owner_lifted_it(self):
+        self.waiting()
+        self.model.results["a#1"] = evaluated(priority="P3")
+        harness.run_round(self.gh, self.model)
+        self.gh._clock = 3600
+        self.gh.add_comment("a#1", "Not urgent any more, later is fine.")
+        self.model.results["a#1"] = judged("P3", "owner", "owner-comment", "The owner says later is fine.")
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+        fields = self.gh.issue("a#1")["items"][self.gh.project_id]["fields"]
+        del fields["Estimate"], fields["Next step"]       # the owner resets it for a new triage
+        self.model.results["a#1"] = evaluated(priority="P3")
+        harness.run_round(self.gh, self.model)
+        self.assertEqual([c["mode"] for c in self.model.calls], ["full", "priority", "full"])
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
         self.assertNotIn(ROW, self.record())
 

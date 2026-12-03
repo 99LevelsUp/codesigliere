@@ -2346,7 +2346,7 @@ def apply_full(issue, r, cands, run, rec):
         status = REJECT_PROPOSED
     elif status == BACKLOG and outside_idea:
         status = NEEDS_DECISION
-    held, triggers = priority_instruction(issue), run.triggers.get(key, {})
+    held, triggers = priority_instruction(issue) or pending_instruction(issue), run.triggers.get(key, {})
     if held:                                       # the owner's instruction in a session: its row goes on
         priority, priority_rows, priority_change = held_priority(issue, held, r, triggers, status, r["next_step"])
     else:
@@ -2704,21 +2704,83 @@ def with_priority_instruction(body, name, when=None, *, sub_issues):
     return record_with_priority(body, [instruction_row(name, when or datetime.now(timezone.utc))])
 
 
+def iso_time(text):
+    """A GitHub timestamp ("2026-11-01T00:30:00Z") as an aware datetime."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def instruction_in(line):
+    """An instruction row as (level, time, row, name), or None for any other line."""
+    x = INSTRUCTION_ROW_RE.fullmatch(line)
+    if not (x and x[1] == x[3] and priority_level(x[1])):
+        return None
+    try:
+        when = datetime.strptime(x[2], INSTRUCTION_TIME).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return priority_level(x[1]), when, line, x[1]
+
+
+def triage_records(issue):
+    """The triage records of a loaded issue by anyone working on the repository, oldest first (find_comment's
+    choice is the last)."""
+    return [c for c in issue["comments"]
+            if c["authorAssociation"] in TRUSTED_AUTHORS and c["body"].startswith(TRIAGE_MARK)]
+
+
 def priority_instruction(issue):
     """The owner's instruction in a loaded issue's triage record as (level, time, row), or None."""
-    records = [c for c in issue["comments"]
-               if c["authorAssociation"] in TRUSTED_AUTHORS and c["body"].startswith(TRIAGE_MARK)]
+    records = triage_records(issue)
     if not records or login(records[-1]["author"]) != proj(issue).owner:
         return None
     m = DECISIONS_RE.search(records[-1]["body"].replace("\r\n", "\n"))
     for line in m.group(1).splitlines() if m else ():
-        x = INSTRUCTION_ROW_RE.fullmatch(line)
-        if x and x[1] == x[3] and priority_level(x[1]):
-            try:
-                when = datetime.strptime(x[2], INSTRUCTION_TIME).replace(tzinfo=timezone.utc)
-            except ValueError:
-                return None
-            return priority_level(x[1]), when, line
+        found = instruction_in(line)
+        if found:
+            return found[:3]
+    return None
+
+
+# the pending instruction (owner's answer of 03.12.2026, #46): for an issue whose triage record cannot hold the row
+# (none yet, or one by another account), the agent posts this relayed comment from the owner's account, built by
+# pending_priority_instruction(), and does not set the field. The full triage that makes the record writes the row
+# into it and sets the field (pending_instruction(), no model). Only the owner's own account (association OWNER and
+# his login) counts, and only the whole comment exactly as the script builds it, so neither an outside comment nor a
+# body nor a comment with added words can pose as it. How the model sees relayed comments is unchanged (#100).
+RELAYED_MARK = MARK_PREFIX + "relayed -->"
+PENDING_TEXT = (
+    "## Priority instruction, pending\n\nThe owner's instruction in a session, relayed by an agent: this issue's "
+    "Priority is {name}. The issue has no triage record of the owner's account to hold it yet, so the instruction "
+    "waits: the triage that makes the record writes the row below into it and sets the field.\n\n"
+    "| | Value | Why |\n|---|---|---|\n{row}")
+
+
+def pending_body(name, when):
+    return f"{RELAYED_MARK}\n{PENDING_TEXT.format(name=name, row=instruction_row(name, when))}"
+
+
+def pending_priority_instruction(name, when=None, *, sub_issues):
+    """For the agent (SKILL.md): the body of the pending-instruction comment for an issue whose triage record cannot
+    hold the row; the same arguments as with_priority_instruction()."""
+    return pending_body(instruction_name(name, sub_issues), when or datetime.now(timezone.utc))
+
+
+def pending_instruction(issue):
+    """The owner's latest pending instruction in a loaded issue as (level, time, row), or None. It counts only while
+    no triage record was changed after it was posted: the record triage makes from it (or a later change of that
+    record, such as the owner's later words replacing the row) spends it."""
+    owner = proj(issue).owner
+    for c in reversed(issue["comments"]):
+        if c["authorAssociation"] != "OWNER" or login(c["author"]) != owner:
+            continue
+        body = c["body"].replace("\r\n", "\n").strip()
+        found = instruction_in(body.rsplit("\n", 1)[-1])       # its last line; then the whole body must match
+        if not found or body != pending_body(found[3], found[1]):
+            continue
+        posted = iso_time(c["createdAt"])
+        if any(iso_time(r["updatedAt"]) >= posted for r in triage_records(issue)):
+            return None
+        return found[:3]
     return None
 
 
@@ -2727,7 +2789,7 @@ def lifting(issue, held, triggers):
     owner-comment trigger, when the owner wrote or edited a comment of his own (owner_comment) after the minute of
     his instruction. A comment of that same minute counts as earlier: the instruction is kept."""
     owner, after = proj(issue).owner, held[1] + timedelta(minutes=1)
-    later = any(owner_comment(c, owner) and datetime.fromisoformat(c["updatedAt"].replace("Z", "+00:00")) >= after
+    later = any(owner_comment(c, owner) and iso_time(c["updatedAt"]) >= after
                 for c in issue["comments"])
     return {k: v for k, v in triggers.items() if k == "owner-comment"} if later else {}
 
