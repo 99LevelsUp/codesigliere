@@ -79,7 +79,7 @@ The owner's queue stops being a Status column. A flag replaces it: the user-leve
 Every step parks the same way (#66): it writes a step record with a machine-checkable `## Decision`, sets the flag and leaves Status and Next step alone. The questioner (#70: #111-#114) then does the asking:
 - it picks waiting issues, words their questions just in time and sends one series at a time over Telegram;
 - it takes the owner's answers through a gateway plugin and records them on the issue as relayed comments, translated into the project's language;
-- it clears the flag. It closes an issue only after a confirmed Reject;
+- it clears the flag. It closes an issue only after a confirmed Reject or an outside idea answered "close as not planned" (8A);
 - it only asks and records. The step does the work on the answers.
 
 ### Requirements
@@ -95,7 +95,7 @@ Every R-ID of the doc (:33-100), mapped to the units that deliver it.
 | 69-R3 | The field is looked up per repository at start. Where it is missing, triage skips only the flag: its record, block and Next step are written, the flag row says "not set", and the flag is caught up when the field appears (12A). The other repositories go on | U3, U5, U12 |
 | 69-R4 | Next step options without Decide, with Triage. A pure decision goes to Brainstorm, which ends in `## Decided` and the closing triage | U4, U6, U10 |
 | 69-R5 | Reject = Next step Reject + script-built block (⭐ on "close", 7A) + flag. Covers N14A, N15A, N16A, P5A, the own-comment reading (9A) and a re-proposed Reject -> Brainstorm (11A) | U1, U5, U6, U7, U9 |
-| 69-R6 | Outside ideas: Backlog + flag + Next step Triage + script-built block, with the N16A guard. Approve -> Triage; "close" -> closed (8A); hand-clear -> not approved, Next step Reject with its question (10A) | U5, U6, U17 |
+| 69-R6 | Outside ideas: Backlog + flag + Next step Triage + script-built block, with the N16A guard. Approve -> Triage; "close" -> closed (8A); hand-clear -> not approved, Next step Reject with its question (10A) | U1, U5, U6, U9, U17 |
 | 69-R7 | Umbrellas take the least advanced phase and are never flagged. A hand-set flag is cleared and reported | U4, U12 |
 | 69-R8 | The good-first-issue guard reads the flag. The `question` contradiction goes. The record shows the flag | U4, U5 |
 | 69-R9 | Migration in the N13A order, with the cron paused while items move (P1A) | U9, U12 |
@@ -168,7 +168,7 @@ Every R-ID of the doc (:33-100), mapped to the units that deliver it.
   - voice answers (#90, right after #70);
   - several solvers and conflicting answers;
   - #101 (model choice of demanding steps), #67 (planner column) and #50 (framework-neutral stage contracts).
-- No Priority changes beyond wording. Milestones are untouched. Closing anything other than a confirmed Reject stays the owner's.
+- No Priority changes beyond wording. Milestones are untouched. Closing anything other than a confirmed Reject or an outside idea answered "close as not planned" (8A) stays the owner's.
 - The plan adds no feature beyond the R-IDs. Ideas that come up during the build become their own issues (plan-and-build.md:161-164).
 
 ### Success Criteria
@@ -216,8 +216,9 @@ Settles: 111-R3
 - Model output cannot forge the heading: `neutralise` strips a leading `#` (issue-triage.py:1098-1111).
 - **Decision stamp (G1).** Records are edited in place (`upsert_comment`, issue-triage.py:1366; triage rewrites its record every full round), so neither comment order nor the comment's `createdAt` tells which answers belong to the decision now in the record.
   - Every script-built or helper-built block carries a hidden line right under the heading: `<!-- decision-stamp: <UTC ISO time> <12-hex fingerprint> -->`. The fingerprint is sha256 over the normalised questions, letters and option titles.
-  - `render_decision` writes it. When a record is rewritten with an unchanged fingerprint, the old stamp is kept, so a rewrite never invalidates an answer already given.
-  - Relayed records name the stamp's fingerprint they answer (KTD10). Only answers to the current fingerprint count, and the owner's own comment counts only when created after the stamp time.
+  - `render_decision` writes it. When a record is rewritten with an unchanged fingerprint while the earlier block is still Open, the old stamp is kept, so a rewrite never invalidates an answer already given. A block written after its predecessor was settled (Answered, OwnComment, HandCleared), or where no block was, always gets a fresh stamp time: the script-built Reject and outside-idea texts are fixed, so their fingerprint alone cannot tell a re-ask from the old question, and an old own comment must not settle the re-ask (that would loop: settle, Triage, re-ask, settle).
+  - Relayed records name the full stamp (time and fingerprint) they answer (KTD10). Only a relayed series naming the current stamp counts; a well-formed series naming an older stamp is ignored. The owner's own comment, and a relayed comment of his without a parsable skeleton (N19A), count only when created after the stamp time.
+  - Which record is "newest" is decided by the stamp time (fallback `lastEditedAt`, then `createdAt`), not by comment position: a triage record rewritten in place with a fresh Reject block (also a duplicate flagged into an existing record, `flag_in_record`) is newer than a later brainstorm record whose decision was answered.
   - A block written by an agent without a stamp (a brainstorm writing its record by hand) falls back to the comment's last edit time (`lastEditedAt`, else `createdAt`) and the fingerprint computed from the parsed block. SKILL.md (U10) tells parking steps to write the stamp with the contract's helper; the fallback keeps unstamped blocks safe, only stricter.
 
 KTD3. **Script-built blocks live in the triage record.** The Reject and outside-idea blocks are the last section of the triage comment, after the `<sub>` changes line, which `render_full` places last today (issue-triage.py:1213-1234).
@@ -239,8 +240,8 @@ KTD6. **A repository without the field** keeps working without the flag (69-R3, 
 - When the field appears, the next round sets the flag on those Open blocks.
 
 KTD7. **Settlement comes from GitHub evidence only**, through `flow_contract.settlement`:
-- relayed series from the owner's account that point to the record (answers by letter);
-- the owner's own comment after the record (`owner_comment`, issue-triage.py:3082-3086);
+- relayed series from the owner's account that point to the record and name its current stamp (answers by letter);
+- the owner's own comment created after the decision's stamp time (`owner_comment`, issue-triage.py:3082-3086; KTD2);
 - an empty flag on a complete park.
 
 Timeline actors are not used: triage and the questioner act with the owner's token, so an actor cannot tell him from the automation.
@@ -250,6 +251,7 @@ KTD8. **Kept decisions.** When triage's own question is settled, the script writ
 - An approval reads: "Outside idea approved on dd.mm.yyyy (link)".
 - A non-approval reads: "Outside idea not approved on dd.mm.yyyy (flag cleared by hand); not taken into any step" (10A).
 - After the owner's own comment on a Reject (9A), the re-triage that drops Reject writes a decline line citing his comment; that line counts as his decline for N16A and for the duplicate memory (KTD9).
+- Whichever job settles a triage question (triage's `observe_parks` or the questioner) first PATCHes the triage record: the kept line for a decline, approval or non-approval, and the record's Next step row set to the value it will write, with the reason. Only then does it clear the flag and write Next step last. Board and record then agree, the park stays complete (KTD4), and `left_reject` never mistakes the settling write for the owner's own change (KTD9).
 - The N16A guards read these lines and the newest record's block. The model sees them in its context as script-built facts.
 
 KTD9. **Duplicate memory moves from Status to the flag.**
@@ -257,27 +259,30 @@ KTD9. **Duplicate memory moves from Status to the flag.**
 - `left_reject` follows 69-R5.
 - `unflag` clears the duplicate's flag when triage itself drops Reject.
 - Old-shape entries cannot be converted, because their Status option is gone. So the runbook requires none at deploy, and `load_state` drops any it finds, with a notice.
-- The owner's decline that rejects a pair (N15A) is a relayed decline, a hand-clear (P5A), his own change of Next step away from Reject, or a re-triage that drops Reject after his own comment (9A). Triage's own drop leaves the pair only marked.
+- The owner's decline that rejects a pair (N15A) is a relayed decline, a hand-clear (P5A), his own change of Next step away from Reject, or a re-triage that drops Reject after his own comment (9A). Triage's own drop leaves the pair only marked, and a Next step that triage or the questioner wrote on settlement (KTD8: the record's row says so) is never his own change.
 
 KTD10. **Relayed records have one skeleton.** flow_contract renders it (the questioner uses this in PR2) and parses it (triage uses this in PR1, for #100).
 - Marker `relayed` (`RELAYED_MARK`, issue-triage.py:2771).
-- A header line `Answers to <link to the step record>` with the decision's stamp fingerprint (G1, KTD2).
+- A header line `Answers to <link to the step record>` with the decision's full stamp (time and fingerprint; G1, KTD2).
 - One line per answer: `- Q<n> (<letter>) <option title> · Telegram · dd.mm.yyyy · sender <id>: <meaning>`.
 - Only the meaning is model text, and it is neutralised (N18A).
+- One relayed comment per series, never through `upsert_comment` (it PATCHes the newest comment with the marker, issue-triage.py:1366-1372, and `RELAYED_MARK` is one fixed marker, :2771, so a second series would overwrite the first). The send record keeps the comment id per series; when it is missing (first answer, or a crash after the POST), the questioner looks for the series' comment by `parse_relayed` matching the record link and the full stamp, PATCHes that id, and POSTs only when none matches.
 
 KTD11. **The migration is a tested tool** (`tools/migrate-status-model.py`): dry run by default, `--apply` to write, with snapshot, rename, move, remove, diff and restore. The live steps become commands with reports, not hand edits on two boards.
 
 KTD12. **Questioner processes.** `questioner.py` has two modes: cron mode, every 15 minutes, and `--process`, started by the plugin per event.
 - Both take one state lock: blocking, with a 60 s timeout.
 - The plugin never takes the lock. It writes one event file per press or message into `inbox/` (temp file plus rename). It reads `state.json`, which is always replaced atomically, as `save_state` does (issue-triage.py:3364-3370).
-- Every cron round processes the inbox before and after its own work (P2A).
+- Every cron round processes the inbox before and after its own work (P2A). A `--process` run re-lists `inbox/` after each event and exits only when it is empty, so an event written while a long call (explain, translation) holds the lock is still handled by that holder and does not wait for the cron.
+- Every inbox event carries what was on screen when the plugin accepted it: series key, question number, question fingerprint and the Telegram message date. The recording side records an answer only if that question is still the open one; otherwise it asks back and records nothing (113-R1: a press, reply, 👍 or text accepted for Q1 never lands on Q2 after Q1 was answered by an earlier event).
+- The inbox event schema (kind, sender id, payload, on-screen question, Telegram date) and the consumer loop (lock, read `inbox/` in order, move to `done/` after success, dispatch by kind) live in U13; U15, U16, U19 and U20 add only their handlers.
 - Cron stdout is delivered verbatim, so the script prints only when something changed: an error, or a change in the set of unparsable decisions.
 
 KTD13. **The Bot API is used only for writing**: sendMessage, editMessageText, deleteMessage and answerCallbackQuery, called with `urllib.request`.
 - The gateway stays the only poller (doc :25).
 - The bot token, the home channel and `TELEGRAM_ALLOWED_USERS` are parsed from `~/.hermes/.env`, and only those keys (owner-questions-telegram.md:140-153).
 - Errors name only the method and the status. The token is never printed.
-- **No previews, no live links (G3).** Every sendMessage and editMessageText carries `link_preview_options: {"is_disabled": true}`. Before escaping, every text from an issue or a model goes through triage's link removal (`URL_LIKE_RE` and `chat_text`, issue-triage.py:2019-2024) and `@name` mentions are broken (a zero-width joiner after `@`), so no bare URL, `www.` domain or mention becomes a link. Only the script's own links, built from validated keys, are `<a href>`.
+- **No previews, no live links (G3).** Every sendMessage and editMessageText carries `link_preview_options: {"is_disabled": true}`. Before escaping, every text from an issue or a model goes through triage's link removal (`URL_LIKE_RE` and `chat_text`, issue-triage.py:2019-2024) and `@name` mentions are broken (a zero-width joiner after `@`), and a zero-width joiner goes after the dot of every remaining domain-like token (`[\w-]+\.[a-z]{2,}`), because Telegram clients link bare domains such as `example.com/login` by themselves; so no URL, `www.` domain, bare domain or mention becomes a link. Unlike `chat_text`, the questioner's defusing does not cut or flatten the text. Only the script's own links, built from validated keys, are `<a href>`.
 
 KTD14. **A thin plugin** at `hermes/plugins/codesigliere-questioner/` (`plugin.yaml` + `__init__.py` with `register(ctx)`). All its logic lives in pure functions that are tested without Hermes. It uses three entry points:
 - a `CallbackQueryHandler` scoped with `pattern=r"^cq:"`, registered through `ctx.register_telegram_handler`. Core has a catch-all handler (hermes_cli/plugins_context.py:668-672), and plugin handlers are wired before core ones (plugins/platforms/telegram/adapter.py:2715, :2724-2743);
@@ -285,7 +290,8 @@ KTD14. **A thin plugin** at `hermes/plugins/codesigliere-questioner/` (`plugin.y
 - `pre_gateway_dispatch` for replies and free text. It runs before auth, and its result can skip the message or let it through (hermes_cli/plugins.py:142-145; gateway/run_inbound_hooks.py:74-110).
 
 KTD15. **Free text is sorted inside `pre_gateway_dispatch`.** The skip-or-pass decision has to be made before Hermes sees the text.
-- Haiku runs with a 20 s timeout, under the default 30 s hook-callback timeout (hermes_cli/plugins.py:243-245).
+- Hermes does not time-bound `pre_gateway_dispatch` (it is left out of the bounded hooks on purpose, hermes_cli/plugins_dispatch.py:26-52), and a sync callback runs inline on the gateway's event loop (`ainvoke_hook`, :613-636). So the callback is `async def`: it runs haiku with `asyncio.create_subprocess_exec` under `asyncio.wait_for(..., 20)`, kills the process on timeout, and does no other blocking I/O than reading `state.json`. Telegram updates of one chat are handled in order (plugins/platforms/telegram/update_admission.py:155-162), so a sort can delay the owner's next press in that chat by up to 20 s; that is accepted.
+- An edited message reaches `pre_gateway_dispatch` as an ordinary MessageEvent with `edit_revision` set (plugins/platforms/telegram/adapter.py:6439-6452); the plugin never sorts or stores it (14A): it returns `skip` when the edit belongs to a message it consumed (ids kept in its state) and `None` otherwise.
 - Sorting happens only while something waits for the owner: a series is open, or questions wait behind the daily summary (16A). Otherwise the hook returns at once and Hermes gets the message. A reply to a question message needs no sort.
 - A failed or timed-out sort counts as unclear: the owner is asked back, nothing is recorded and nothing goes to Hermes (15A).
 - The categories are those settled on #70: answer, follow-up, new issue, general chat and unclear. A re-ask request is added, because the settled summary form takes "ask me again" as text (owner-questions-telegram.md:110-117).
@@ -304,11 +310,12 @@ All are well under Telegram's 64 bytes, and none carries issue text.
 
 KTD18. **Project language per repository.** The triage config gets an optional `language` key, default English (N12A). `load_config` accepts it; today it allows only `product` and `labels` (issue-triage.py:270). No repository gets a value in this bundle unless the owner names one.
 
-KTD19. **Transition tolerance (G5).** Between the deploy (runbook step 2) and the removal of the old options (step 7) the boards still carry Needs decision, Reject proposed and Decide, and until `move` (step 4) items may still hold them.
-- Discovery requires the new options and ignores extra ones.
-- An item in Status Needs decision or Reject proposed counts as Backlog for the umbrella rank and the guards; the script never writes those values and never moves such an item itself (`move` does).
-- An item with Next step Decide gets no mode; the script leaves it untouched until `move` sets Triage.
-- This matters only if the cron runs while paused (a failed pause or `hermes cron run`); a test pins it.
+KTD19. **Transition tolerance (G5).** Between the deploy (runbook step 2) and the removal of the old options (step 7) the boards still carry Needs decision, Reject proposed and Decide, and until `move` (step 4) items may still hold them. The script needs no table for this; one test pins the existing behaviour:
+- discovery requires the new options and ignores extra ones;
+- a leaf in Status Needs decision or Reject proposed ranks as Backlog for its umbrella (the rank lookup's Backlog default, issue-triage.py:2979, once the two names leave `UMBRELLA_RANK`), and the script never writes those values to a leaf (`move` does);
+- an umbrella in an old Status is recomputed to a phase by `run_umbrellas`; that is the one write to an item holding an old Status (runbook 4(e), step 7);
+- an item with Next step Decide gets no mode (`wanted_mode`, :478-491, has no Decide branch), so it is left for `move`.
+This matters only if the cron runs while paused (a failed pause or `hermes cron run`).
 
 ### High-Level Technical Design
 
@@ -423,7 +430,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
 ### U1. Shared park contract module
 
 - **Goal:** one place that defines "waiting", "answered", "park" and "clear". Triage imports it now; the questioner and the dispatcher import it later (66-R8).
-- **Requirements:** 66-R1, 66-R2, 66-R3, 66-R4 (the functions), 66-R7 (the predicate), 66-R8, 69-R2 (field writers), 100-R1 (skeleton), 114-R1 (skeleton).
+- **Requirements:** 66-R1, 66-R2, 66-R3, 66-R4 (the functions), 66-R7 (the predicate), 66-R8, 69-R2 (field writers), 69-R5 and 69-R6 (script-built blocks), 100-R1 (skeleton), 114-R1 (skeleton).
 - **Dependencies:** none
 - **Files:** `skills/roadmap-issue-flow/scripts/flow_contract.py` (new), `skills/roadmap-issue-flow/scripts/issue-triage.py` (the loader), `tests/test_flow_contract.py` (new), `tests/harness.py` (loads the module and registers it in `sys.modules`).
 - **Approach:**
@@ -436,9 +443,9 @@ These are bets made without dialogue. Each one is checked by the unit named.
      - Outside idea: (a) approve for the flow, (b) close as not planned.
      - The recommended option is (a) in both (7A): ⭐ and 👍 go to "close as not planned" on a Reject and to "approve for the flow" on an outside idea.
   5. `render_relayed(series)` and `parse_relayed(body)` handle the KTD10 skeleton. `parse_relayed` returns `None` when the skeleton does not parse, so callers can label the comment "unverified form" (N19A).
-  6. `newest_step_record(comments, owner, marks)` returns the newest comment from the owner's account that carries a step marker and a `## Decision`. `answers_after(record, comments, owner)` returns the relayed series that point to that record and name its current decision fingerprint, and the owner's own comments created after the stamp time (G1). The owner predicate is today's `owner_comment` (issue-triage.py:3082-3086), moved here and re-exported. That predicate excludes every comment that starts with a marker, so relayed comments are never "own comments" by it.
+  6. `newest_step_record(comments, owner, marks)` returns, among the comments from the owner's account that carry a step marker and a `## Decision`, the one with the newest decision stamp time (KTD2; fallback `lastEditedAt`, then `createdAt`), not the newest by position. `answers_after(record, comments, owner)` returns the relayed series that point to that record and name its current decision fingerprint, and the owner's own comments created after the stamp time (G1). The owner predicate is today's `owner_comment` (issue-triage.py:3082-3086), moved here and re-exported. That predicate excludes every comment that starts with a marker, so relayed comments are never "own comments" by it.
   7. `settlement(decision, answers, own_comments, flag, park_complete)` returns `Open`, `Answered(letters)`, `OwnComment(id)`, `HandCleared` or `Unparsable` (66-R4, KTD7).
-     - A relayed comment from the owner's account, after the record, whose skeleton does not parse or does not point to the record settles the series like his own comment: `OwnComment`. N19A says it is still his decision. Relayed answers written by hand before the skeleton existed, like those on ev3-cockpit#43 and #59 (doc :23), are read this way.
+     - A relayed comment from the owner's account, created after the decision's stamp time (KTD2), whose skeleton does not parse or does not point to the record settles the series like his own comment: `OwnComment`. N19A says it is still his decision. Relayed answers written by hand before the skeleton existed, like those on ev3-cockpit#43 and #59 (doc :23), are read this way.
   8. `is_waiting(item)` is true when the flag is set and the item is not an umbrella. Step agents and the dispatcher use it for 66-R7.
   9. Field operations, each checking the mutation's result and raising on an error payload:
      - `set_flag(gql, issue_id, field_id, option_id)` uses `setIssueFieldValue` with `singleSelectOptionId`;
@@ -456,7 +463,10 @@ These are bets made without dialogue. Each one is checked by the unit named.
     - own comment after the record;
     - own comment before it (ignored);
     - a record rewritten in place with a new decision: a relayed answer to the old fingerprint and an own comment created before the new stamp are ignored (G1);
-    - a record rewritten with an unchanged decision keeps its stamp, and an answer given in between still counts (G1);
+    - a record rewritten with an unchanged decision while it is Open keeps its stamp, and an answer given in between still counts (G1);
+    - a script-built block written again after its predecessor was settled gets a fresh stamp, so the old own comment does not settle it (no loop);
+    - a relayed series naming an older stamp is ignored;
+    - a fresh Reject block in a triage comment older than an answered brainstorm record is the newest record;
     - an unstamped agent block uses the comment's last edit time;
     - empty flag with `park_complete` (HandCleared) and without it (Open);
     - a relayed comment from another account (ignored);
@@ -540,7 +550,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
      - the `question` contradiction (:1499-1500) goes (N6A, 65-R2).
   5. README.md:46-48 lists the new required options.
   6. The tests take the new names. The write-order test changes in U5.
-  7. Transition tolerance (KTD19, G5): a small old-option table (`LEGACY_STATUS`, `LEGACY_NEXT_STEP`) is read only, never written.
+  7. Transition tolerance (KTD19, G5): no extra code beyond dropping the old names from the constants; one test pins it.
 - **Tests that must fail first:**
   - Discovery refuses a board without Analyzed, Planned or Triage, and accepts one without Needs decision, Reject proposed or Decide.
   - An umbrella with Backlog and Planned children is Backlog. One with all children Done is Planned.
@@ -548,10 +558,10 @@ These are bets made without dialogue. Each one is checked by the unit named.
   - The model's Decide and Triage are refused.
   - Good-first-issue is not added while the flag is set.
   - No `question` contradiction appears.
-  - KTD19: a board that still has the old options is accepted; an item in Needs decision or Reject proposed ranks as Backlog for its umbrella and is not written; an item with Next step Decide gets no mode and no write.
-- **Verification:** the AGENTS.md checks. A grep of the script and the tests finds no old Status name and no Decide as a step outside the read-only legacy table (KTD19) and the migration tool's old-option table in U9.
+  - KTD19: a board that still has the old options is accepted; a leaf in Needs decision or Reject proposed ranks as Backlog for its umbrella and is not written; an umbrella in Needs decision whose children are in Backlog becomes Backlog in one round; an item with Next step Decide gets no mode and no write.
+- **Verification:** the AGENTS.md checks. A grep of the script and the tests finds no old Status name and no Decide as a step, except the KTD19 test fixture and the migration tool's old-option table in U9.
 - **Model / effort:** depth 2, risk 2 → opus high.
-- **Estimate:** 150 min (#69 135, #65 15). The tolerance is a read-only table and one test, inside the figure.
+- **Estimate:** 150 min (#69 135, #65 15). The tolerance is one test, inside the figure.
 
 ### U5. Reject and outside-idea parks with the N16A guards
 
@@ -593,7 +603,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
   2. A new round step, `observe_parks`, runs after the umbrellas and before change detection. It looks at open leaves whose newest triage record holds a script-built block on a complete park (KTD4), and applies the outcome table of the design section:
      - **Reject.** A confirmation does nothing in PR1 (a session closes on the owner's word until PR2). A decline or a hand-clear clears the flag, writes the decline line and sets Next step Triage. An own comment clears the flag and sets Next step Triage (P4A); the full re-triage then reads it (9A): when it drops Reject, the script writes the decline line citing the comment (KTD8); when it keeps Reject, the new Reject block's context cites the comment and the question is asked again.
      - **Outside idea.** An approval clears the flag, writes the approval line and sets Next step Triage. A hand-clear means "not approved" (10A): the non-approval line, the Reject block in place of the outside-idea block (new stamp), the flag set again and Next step Reject last; the idea goes to no other step. A "close as not planned" answer does nothing in PR1 (a session closes on the owner's word); in PR2 the questioner closes it (U17, 8A). An own comment clears the flag and sets Next step Triage.
-     - Writes run in this order: record PATCH, flag clear, Next step last.
+     - Writes run in this order (KTD8): record PATCH (the kept line and the record's Next step row set to the value about to be written), flag clear, Next step last.
   3. `wanted_mode` handles Next step Triage as KTD5 says. Migrated Decide issues have no block, so they go to full mode at once, spread over days by the daily limit (N1A).
   4. Triage never clears a flag on a step's own question. That is the questioner's job (66-R4).
 - **Tests that must fail first:**
@@ -601,7 +611,8 @@ These are bets made without dialogue. Each one is checked by the unit named.
   - A hand-clear while `park_pending` is set is not a decline.
   - Next step Triage with the flag set is skipped.
   - With a settled block, Triage runs full mode once, and the next round does nothing.
-  - An own comment from before the record is ignored.
+  - An own comment created before the decision's stamp time is ignored.
+  - After a settling write the record's Next step row equals the board, so the park counts as complete and `left_reject` does not fire.
 - **Verification:** the AGENTS.md checks. Remove the park-complete check and see a test fail.
 - **Model / effort:** depth 3, risk 3 → opus max.
 - **Estimate:** 110 min (#69 60, #66 50).
@@ -615,7 +626,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
 - **Approach:**
   1. `flag_in_record` no longer moves the Status (:2134-2136). The duplicate Reject parks as in U5. The pending entry becomes `{originals, held, flagged}` (:2137-2138) and is still saved before the record (:2143-2144).
   2. `left_reject(s, record)` returns true only on the owner's evidence (N15A):
-     - (a) the board's Next step is not Reject while the newest triage record's row says Reject, a change triage did not write;
+     - (a) the board's Next step is not Reject while the newest triage record's row says Reject, a change neither triage nor the questioner wrote (both set the row before the board on settlement, KTD8);
      - (b) U6 found his decline: a relayed decline, or a re-triage that dropped Reject after his own comment (9A);
      - (c) he cleared the flag of a duplicate Reject by hand (P5A).
   3. `unflag_status` becomes `unflag`. When triage itself drops Reject, it clears the flag it set, and the pair stays only marked. The unflag condition at :2203-2205 follows.
@@ -625,6 +636,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
   - A hand-cleared duplicate Reject rejects the pair.
   - Triage's own drop of Reject does not.
   - The owner moving Next step away from Reject does.
+  - The questioner's Next step Triage after the owner's own comment does not (KTD8, 9A).
   - An old-shape `dup_pending` entry is dropped with a notice.
 - **Verification:** the AGENTS.md checks.
 - **Model / effort:** depth 3, risk 3 → opus max.
@@ -653,7 +665,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
 ### U9. Migration tool
 
 - **Goal:** a tested, repeatable tool for 69-R9, with a snapshot and a rollback, so the live migration in U12 is a series of commands.
-- **Requirements:** 69-R9, 69-R1, 69-R5 (every Reject carries the block and the flag, A3).
+- **Requirements:** 69-R9, 69-R1, 69-R5 (every Reject carries the block and the flag, A3), 69-R6 (outside-idea blocks of 4(c)).
 - **Dependencies:** U1, U4, U5
 - **Files:** `tools/migrate-status-model.py` (new), `tests/test_migration.py` (new), `tests/harness.py` (FakeGitHub option-list mutation).
 - **Approach:**
@@ -665,12 +677,12 @@ These are bets made without dialogue. Each one is checked by the unit named.
      - the bodies of the triage records that `move` will edit.
   4. `rename`: Ready → Analyzed, In progress → Planned, and Next step Triage added. One `updateProjectV2Field` per field, passing the whole option list with ids (SKILL.md:98). It verifies afterwards that the ids are unchanged.
   5. `move` applies the runbook's step 4 rules to every item found in an old option at run time.
-     - Per-item write order: record PATCH, flag, Status, Next step last.
+     - Per-item write order: record PATCH (the block with a fresh stamp, and the record's Next step row set to the value `move` writes on the board: Reject for 4(b) and 4(g), Triage for 4(c); KTD4), flag, Status, Next step last. Every value it writes goes into the move report, which `restore` uses.
      - Each item gets a report line.
      - It is idempotent: a second run finds nothing.
   6. `remove` drops Status Needs decision and Reject proposed, and Next step Decide, passing the whole option list with ids. It refuses while any item still holds one of them.
   7. `diff` compares the snapshot with now: every item still has a Status, and only expected changes appear. Its table goes to the owner.
-  8. `restore` carries out the runbook's rollback recipe.
+  8. `restore` carries out the runbook's rollback recipe. It reverts an item's Status, Next step, flag or record body only where the current value still equals what `rename` or `move` wrote (the move report); every other difference (a phase moved by a step, a Next step from a re-triage, the owner's own edit, a flag the new script set) is listed in the restore report for the owner and not overwritten.
   9. Pace: one mutation per second. It stops at the first failed mutation and keeps the report so far.
 - **Tests that must fail first:** every subcommand against FakeGitHub.
   - `rename` keeps the ids.
@@ -684,7 +696,8 @@ These are bets made without dialogue. Each one is checked by the unit named.
     - a Decide issue;
     - a Backlog item with Next step Reject (A3).
   - `remove` refuses while an item holds an old option.
-  - `restore` returns the fixture to the snapshot.
+  - `restore` returns the fixture to the snapshot, and leaves and reports an item changed after `move`.
+  - After `move` every parked item is a complete park (KTD4).
   - A dry run writes nothing.
 - **Verification:** the AGENTS.md checks. Live dry runs come in U12.
 - **Model / effort:** depth 2, risk 3 → opus high.
@@ -781,7 +794,8 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
      - started bundles first: a `Bundle` value with a member in Analyzed or Planned;
      - then Priority;
      - then the longest waiting. Waiting-since is the `createdAt` of the newest `IssueFieldAddedEvent` or `IssueFieldChangedEvent` of `Question`. Without one, it is the time the questioner first saw the flag, kept in its state.
-  6. Send record per question: issue, question fingerprint (sha256 of the question block), letters, Telegram message id, state (pending, sent, answered, superseded, withdrawn), waiting-since, and the Telegram time it was sent or edited in.
+  6. Send record per question: issue, question fingerprint (`flow_contract.question_fingerprint`, KTD2), letters, Telegram message id, state (pending, sent, answered, superseded, withdrawn), waiting-since, and the Telegram time it was sent or edited in. Per series also the relayed comment's id (KTD10).
+  7. The inbox event schema and the consumer loop of KTD12 (lock, in-order read of `inbox/`, move to `done/` after success, dispatch by kind, re-list until empty). Later units add handlers only.
 - **Tests that must fail first:**
   - Selection from a fixture:
     - flagged with an Open block;
@@ -792,6 +806,8 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - The order with a started bundle, Priority and age.
   - Waiting-since from the event and from the fallback.
   - The lock times out.
+  - An event written while a `--process` holder runs is handled by that holder before it exits (KTD12).
+  - An event moves to `done/` only after its handler succeeded.
   - The state is written atomically.
   - The safety scan covers the new paths.
   - Patching `flow_contract.settlement` changes both triage's and the questioner's result (66-R8).
@@ -839,11 +855,10 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   1. The Bot API client follows KTD13. HTML parse mode, `disable_notification` for the summary, and a fake client in tests.
   2. A cron round:
      - processes leftover inbox events (P2A);
-     - checks the open series for settlement on GitHub (U16);
      - when no series is open, picks the first waiting issue by the order, words its first question and sends it as a new message, which notifies the owner;
      - processes the inbox again.
      `--dry-run` prints what it would send or write and touches nothing.
-  3. After each answer, the living message is edited into the next question. After the last one, it becomes the closing line without buttons and is never touched again (owner-questions-telegram.md:65-76).
+  3. `advance(series)`: edits the living message into the next pending question, or after the last one into the closing line without buttons, never touched again (owner-questions-telegram.md:65-76). U15 tests it with a series whose answers are set directly in the state; U16 calls it after recording.
   4. `⏸ Později` moves the question behind the rest of the series.
   5. A changed fingerprint deletes the old copy, or edits it into a one-line "superseded" after 48 h, and sends the new one (111-R3).
   6. Daily summary: in the first round after 08:00 Europe/Prague (`zoneinfo`, P13A), delete yesterday's summary and send one silent line with the counts and the unparsable issues, plus one `🔁 Zeptej se znovu` button. Send nothing when nothing waits (owner-questions-telegram.md:98-119).
@@ -865,9 +880,9 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 - **Goal:** every answer becomes one relayed record on the issue, translated into the project's language. The flag is cleared after the last answer. An answer on GitHub or a hand-clear withdraws the Telegram messages.
 - **Requirements:** 114-R1, 114-R2, 114-R3, 114-R4, 114-R5 (decline), 66-R4 (the questioner's part, P4A), 112-R2 (answer-side prompts), 111-R2 (`--process`), 113-R2 (re-check before writing).
 - **Dependencies:** U13, U15
-- **Files:** `questioner.py` (`--process` mode and recording), `tests/test_questioner_answers.py` (new).
+- **Files:** `questioner.py` (`--process` handlers and recording), `tests/test_questioner_answers.py` (new).
 - **Approach:**
-  1. `--process` takes the lock, consumes the `inbox/` events in order (moving each to `done/` when finished), does what each event needs, and exits.
+  1. Handlers for the answer events in U13's consumer loop. An event counts only if its on-screen question (KTD12) is still the open one; otherwise ask back. The first recorded answer of a question wins; a later one writes nothing and its button gets "already answered". After a recorded answer, U15's `advance` moves the living message on. The settlement check of each open series on GitHub runs in every cron round (step 7).
   2. Before any GitHub write, every event's sender id is re-checked against `TELEGRAM_ALLOWED_USERS` (114-R2, 113-R2).
   3. A button or 👍 is recorded by the script from the parsed option's letter and title, with no model call. A button counts only when its fingerprint prefix matches the question in the issue's current newest decision; otherwise it is answered "superseded" and nothing is written (G2). Every answer names the decision fingerprint it answers (KTD10, G1).
   4. Free text (a reply, or text sorted as an answer):
@@ -876,11 +891,11 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
      - the translation is neutralised (issue-triage.py:1098-1111);
      - for Reject, outside-idea and outside-thread questions, the prompt holds only the script-built texts and the owner's message (112-R2);
      - no echo is sent (P6B), and the original text is not kept (N11A).
-  5. One relayed comment per series uses the KTD10 skeleton and is PATCHed per answer. The POST is never retried (`upsert_comment`, issue-triage.py:1366).
+  5. One relayed comment per series uses the KTD10 skeleton and is PATCHed per answer through the comment id kept in the send record, never through `upsert_comment` (KTD10). A missing id is found by `parse_relayed` (record link and full stamp) before any POST, so a crash after the POST never posts a second comment and a second series never overwrites the first.
   6. After the last answer the flag is cleared (114-R3). A Reject decline or an outside approval also writes Next step Triage last (66-R4). A Reject confirmation goes to U17.
-  7. Every round checks each open series. The owner's own comment after the record (P4A), or a flag cleared by hand, ends the series:
+  7. Every cron round checks each open series on GitHub. The owner's own comment created after the decision's stamp time (P4A, KTD2), or a flag cleared by hand, ends the series:
      - its messages are deleted or superseded (114-R4);
-     - after his comment, the flag is cleared, and for a Reject or outside-idea question Next step Triage is set.
+     - after his comment, the flag is cleared, and for a Reject or outside-idea question the triage record is PATCHed first and Next step Triage set last (KTD8).
 - **Tests that must fail first:**
   - A button, 👍 and free text all produce the same skeleton line.
   - `unclear` records nothing and asks back.
@@ -890,6 +905,10 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - A canary in a Reject issue's body is absent from the translation prompt.
   - The flag is cleared only after the last answer.
   - An own comment and a hand-clear each withdraw the messages.
+  - A button press, a reply and a free-text "ano" accepted for Q1 after Q1 was already answered by an earlier event are not recorded on Q2 (KTD12).
+  - A second series on the same issue gets its own relayed comment; the first one is unchanged.
+  - A crash after the POST and before saving the id: the next run PATCHes the same comment.
+  - A recorded answer edits the living message into the next question.
 - **Verification:** the AGENTS.md checks. Remove the allow-list re-check and see a test fail.
 - **Model / effort:** depth 3, risk 3 → opus max.
 - **Estimate:** 200 min (#114 200).
@@ -905,12 +924,14 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   2. The order:
      - write the relayed answer and read it back;
      - close the issue as not planned, with a comment linking the answer;
-     - clear the flag.
-  3. A decline takes U16's path.
+     - clear the flag, then edit the living message (closing line only after the close succeeded).
+  3. A close that fails or is refused (Next step changed) keeps the flag and the recorded answer; every cron round retries it, and after three failed rounds the issue is named in the daily summary next to the unparsable decisions (114-R5).
+  4. A decline takes U16's path.
 - **Tests that must fail first:**
   - A confirmation closes the issue only after the record exists, and the order is checked.
   - A failed record write closes nothing.
-  - If Next step changed meanwhile, nothing is closed.
+  - If Next step changed meanwhile, nothing is closed, the flag stays and the next round retries.
+  - A close failing three rounds is named in the daily summary.
   - A decline never closes.
   - An outside idea answered "close as not planned" closes in the same order; one answered "approve" never closes (8A).
 - **Verification:** the AGENTS.md checks. Close before writing the record and see the order test fail.
@@ -921,27 +942,29 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 
 - **Goal:** the Hermes gateway quickly hands the questioner the owner's presses, 👍, replies and sorted free text, and passes everything else to Hermes unchanged.
 - **Requirements:** 113-R1, 113-R2, 114-R2, 111-R2 (store, then start the background process), 112-R2 (sorting prompt).
-- **Dependencies:** U15, U16
+- **Dependencies:** U13, U15, U16
 - **Files:** `hermes/plugins/codesigliere-questioner/plugin.yaml` (new), `hermes/plugins/codesigliere-questioner/__init__.py` (new), `tests/test_questioner_plugin.py` (new), `.github/workflows/ci.yml` and `AGENTS.md` Checks (py_compile also covers `hermes/plugins/*/*.py`).
 - **Approach:**
   1. `register(ctx)` wires the three entry points of KTD14.
   2. **Presses:**
-     - `answerCallbackQuery` at once;
+     - `answerCallbackQuery` at once (a short notice on the button; "already answered" for an answered question, "superseded" for a stale fingerprint; not a chat message, so no echo in the P6B sense);
      - `from_user.id` checked against the allow-list;
      - one inbox file;
      - `questioner.py --process` spawned detached (`start_new_session`) and never awaited.
   3. **👍** (`event_type == "reaction"`) counts only on the living message in the home-channel private chat (A6). It accepts the recommended option, so on a Reject it confirms the close (7A).
-  4. **Messages** (`pre_gateway_dispatch`, which runs before auth):
+  4. **Messages** (`pre_gateway_dispatch`, an `async def` callback per KTD15, which runs before auth and is not time-bounded by Hermes):
      - not Telegram, not the home chat, or a sender outside the allow-list → return `None`, so normal dispatch and Hermes's own auth take over;
-     - a reply to a send-record message id (`reply_to_message_id`, gateway/platforms/event.py:99) → inbox file and `skip`;
+     - an event with `edit_revision` set → never sorted or stored (14A, KTD15);
+     - a reply to a send-record message id (`reply_to_message_id`, gateway/platforms/event.py:99) → inbox file with the on-screen question and `skip`; a reply written before the question it replies to was edited in counts as unclear (113-R1);
      - other text while something waits for the owner (16A) → the haiku sort (KTD15). Its prompt holds only the on-screen question's text and the owner's message. When nothing waits, return `None` at once: Hermes gets the text, and a new issue from such text is filed by Hermes under the skill's filing rule;
      - an answer, a follow-up or a new issue → inbox file and `skip`;
      - general chat → `None`;
      - unclear, or a sort failure or timeout → ask back and `skip`; nothing goes to Hermes (15A);
-     - text older than the on-screen question (113-R1) counts as unclear;
+     - text older than the on-screen question, or written after a newer questioner message than the living message (a preview, an explanation, an ask-back), counts as unclear (113-R1);
+     - every ask-back is the script-built Czech line of 113-R1, sent silently as a reply to the owner's message, without buttons;
      - text sorted as a re-ask ("ask me again", "ask me about #39"; owner-questions-telegram.md:110-117) → inbox file and `skip`. `--process` runs U15's re-ask, limited to that issue when a number is named;
      - a forwarded message (`event.raw_message.forward_origin` set; `raw_message` is the python-telegram-bot `Message`, plugins/platforms/telegram/adapter.py:6434) is never an answer: while something waits it is sorted only as "new issue or not"; a new issue goes to U20 with the Source line marked `(outside author)`, anything else returns `None` (13A);
-     - an edited message is never an answer: edits reach plugins only as the `message_edited` platform event (plugins/platforms/telegram/adapter.py:2604-2605, :2643-2670), which the plugin ignores, so the first text counts and a correction is a new message (14A).
+     - an edited message is never an answer (14A): it reaches the hook with `edit_revision` set (first row above) and also as the `message_edited` platform event (plugins/platforms/telegram/adapter.py:2604-2605, :2643-2670), which the plugin ignores; the first text counts and a correction is a new message.
   5. The plugin never logs message text. Any exception is logged as a warning, and the hook returns `None`.
 - **Tests that must fail first:** each routing row above, with fake update and event objects.
   - A press from a sender outside the allow-list writes nothing.
@@ -950,7 +973,9 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - A late "ano" sent after the question changed counts as unclear.
   - With nothing waiting, free text is not sorted and passes to Hermes (16A).
   - A forwarded "ano" is never recorded as an answer; a forwarded idea reaches U20 marked `(outside author)` (13A).
-  - An edit of an answered message changes nothing (14A).
+  - An edit of an answered message, and an edited reply, change nothing and reach no inbox (14A).
+  - The hook is a coroutine and the sort runs as an asyncio subprocess that is killed after 20 s (KTD15).
+  - A reply written before its question was edited in, and text written after a preview, count as unclear.
   - The callback pattern matches only `cq:`.
 - **Verification:** the AGENTS.md checks, including py_compile of the plugin.
 - **Model / effort:** depth 3, risk 3 → opus max.
@@ -965,11 +990,11 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 - **Approach:**
   1. The plugin only acknowledges the press.
   2. `--process` runs opus medium (KTD16) with the whole trusted step record and the question. For Reject and outside-idea questions it uses only the script-built texts.
-  3. The escaped answer is sent as a reply to the living message, and the living message stays.
+  3. The answer goes through the same defusing and escaping as U14 (G3) and is sent with previews off as a reply to the living message, and the living message stays.
   4. A follow-up text ("reword", "dig deeper") takes the same path, with the owner's text as the question.
 - **Tests that must fail first:**
   - An outside-thread prompt holds no issue text.
-  - The explanation is escaped.
+  - The explanation is escaped, and a URL, `www.` domain, bare domain or `@name` in the model output leaves no linkable text (G3).
   - The cost cap is passed to the call.
   - The acknowledgement does not wait for the model.
 - **Verification:** the AGENTS.md checks.
@@ -986,15 +1011,16 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   1. The sender is re-checked against the allow-list.
   2. The repository: the model picks a key from the closed list of configured repositories (`hermes/triage-config.json`); the script refuses any other value, and the preview shows the choice (18A).
   3. The title and body come from sonnet medium in the repository's language (default English, KTD18), neutralised with URLs and @mentions defused (20A, G3). The body has `## What`, `## Why` and a script-built `Source:` line (Telegram, dd.mm.yyyy, the allow-listed sender id, the filing key; `(outside author)` for a forwarded message, 13A).
-  4. A preview with `✅ Založit` / `✖ Zahodit` (callback `cq:new:<id>:y|n`) comes before filing; nothing is filed without ✅, and ✖ drops the request (19A).
+  4. A preview with `✅ Založit` / `✖ Zahodit` (callback `cq:new:<id>:y|n`) comes before filing; nothing is filed without ✅, and ✖ drops the request (19A). The repository, title and body are stored when the preview is sent and shown in full (split over messages, never cut); ✅ files exactly the stored values with no new model call, also on a resume. After ✅ the preview becomes "Založeno" with the link, after ✖ "Zahozeno".
   5. There is no daily cap (21C); the preview is the guard. There is no duplicate search at filing; the next triage round's duplicate check (#39) finds duplicates (22A).
-  6. **Filing key (G4).** The request gets a 12-hex key when it is stored; its state goes `received` → `previewed` → `filing` → `filed`. Before `createIssue` the script searches the chosen repository for an issue whose `Source:` line carries the key (open or closed, `in:body`); a hit means the create already happened, so it resumes with the project step. A second ✅ on the same preview finds the state `filing` or `filed` and does nothing.
+  6. **Filing key (G4).** The request gets a 12-hex key when it is stored; its state goes `received` → `previewed` → `filing` → `filed`. Before `createIssue` the script reads the repository's newest issues by the owner's account (REST `issues?creator=<login>&state=all&sort=created&direction=desc`, first page; not search, whose index lags) and looks for the key in the `Source:` line; a hit means the create already happened, so it resumes with the project step. Every cron round and every `--process` run re-runs requests left in `filing` this way. A second ✅ on the same preview finds the state `filing` or `filed` and creates nothing.
   7. Filing follows the skill's rule: create the issue, set the issue type, add the project item, set Product and Status Backlog. No Next step, Priority, Estimate or flag is set.
 - **Tests that must fail first:**
   - A repository name the model invents is refused.
   - A body that forges `## Decision` or a marker is neutralised.
   - Nothing is filed without ✅; ✖ files nothing (19A).
-  - A crash after `createIssue` and before the project item: the next run finds the key and adds only the project item; one issue exists (G4).
+  - A crash after `createIssue` and before the project item: the next cron round (not a second ✅) finds the key through the issue list and adds only the project item; one issue exists (G4).
+  - ✅ files the stored text even when the model would now write another; the preview is edited into "Založeno" with the link.
   - Two ✅ presses file one issue (G4).
   - A forwarded idea's body carries `(outside author)` in its Source line (13A).
   - A sender outside the allow-list files nothing.
@@ -1006,7 +1032,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 ### U21. Deploy, cron job and PR2 documents
 
 - **Goal:** everything PR2 adds becomes a deployed live copy, and the documents describe the questioner as built.
-- **Requirements:** 111-R2 (deployed by `tools/deploy.sh`), 113-R1 (deployed by `tools/deploy.sh`), 69-R10 (PR2 part), 111-R6 (no separate scope confirmation).
+- **Requirements:** 111-R2 (deployed by `tools/deploy.sh`), 113-R1 (deployed by `tools/deploy.sh`), 69-R10 (PR2 part), 113-R3 (the documented path and the 22A exception), 111-R6 (no separate scope confirmation).
 - **Dependencies:** U15, U16, U17, U18, U19, U20
 - **Files:** `tools/deploy.sh`, `tests/test_deploy.py`, `hermes/cron/questioner.json` (new), `AGENTS.md` (live-copy table), `skills/roadmap-issue-flow/references/owner-questions-telegram.md` (:90-93, :121-138, :140-153), `skills/roadmap-issue-flow/SKILL.md` (:40 duplicate check first, for 22A; :61, :67).
 - **Approach:**
@@ -1061,7 +1087,8 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
      - the flag is cleared and the closing line appears;
      - a Reject confirmation closes a throwaway issue (the owner's go-ahead);
      - a declined Reject gets Next step Triage;
-     - "new issue" free text produces a preview; ✖ files nothing; ✅ gives a Backlog issue, which the next triage round picks up.
+     - with a second throwaway issue left waiting (so free text is sorted, 16A), "new issue" free text produces a preview; ✖ files nothing; ✅ gives a Backlog issue, which the next triage round picks up;
+     - with nothing waiting, the same kind of text goes to Hermes unsorted (16A).
   3. Throwaway issues are closed with the owner's go-ahead.
 - **Tests that must fail first:** none (live).
 - **Verification:** the owner confirms each criterion. The first day's daily summary arrives after 08:00.
@@ -1088,7 +1115,7 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
 2. **Deploy** with `tools/deploy.sh`. A refusal is drift, which is a fault and goes to the owner. Until step 3 the new script refuses to run, because its required options are missing; that is harmless while paused.
 3. **Rename** with `rename --apply`: Ready → Analyzed, In progress → Planned, Next step + Triage, on both projects. The ids are kept, and the old options stay for now.
 4. **Move** with `move --apply`, with the cron still paused. It covers every item in an old option at this moment, not only those the doc named on 03.12.2026.
-   - (a) Needs decision, with relayed answers after the newest step record, with or without the skeleton (ev3-cockpit#43 and #59, whose answers were relayed by hand; U1 step 7) → Backlog, Next step kept (Brainstorm), no flag (N2A).
+   - (a) Needs decision, with relayed answers created after the newest step record's decision stamp time (or, unstamped, its last edit; KTD2), with or without the skeleton (ev3-cockpit#43 and #59, whose answers were relayed by hand; U1 step 7) → Backlog, Next step kept (Brainstorm), no flag (N2A).
    - (b) Reject proposed (ev3-cockpit#51) → Backlog, Next step Reject, the Reject block appended to the newest triage record, flag.
    - (c) Needs decision with the outside-idea note in its triage record → Backlog, Next step Triage, the outside-idea block, flag.
    - (d) Any other leaf in Needs decision → Backlog, Next step kept. It gets the flag only when its newest step record holds an Open `## Decision`; otherwise it is listed in the report.
@@ -1112,7 +1139,7 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
 - In steps 1-5 nothing runs. If the job runs anyway (a failed pause, or a `hermes cron run`):
   - between steps 2 and 3, the new script stops at discovery with an alert and writes nothing;
   - between steps 3 and 4, it may triage items that are still in old options. `move` re-reads the board and is idempotent, so it handles whatever is left.
-- From step 6 on, the new script runs while the old and new options coexist. It never writes an old option, and after step 4 no item holds one.
+- From step 6 on, the new script runs while the old and new options coexist. It never writes an old option, and after step 4 only the umbrellas listed in 4(e) still hold one, until the first round recomputes them (KTD19).
 - Should the new script run while an item still holds an old option (steps 3-4), KTD19 keeps it harmless: such items rank as Backlog, are never written and get no mode for Decide (G5).
 
 **Rollback recipe**
@@ -1126,6 +1153,7 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
      - clears the flags the migration set;
      - writes back the triage record bodies saved in the snapshot.
   3. Open a revert PR; the owner merges it; run `tools/deploy.sh`; resume.
+  - `restore` reverts only what `rename` and `move` wrote and is still unchanged; everything changed since is listed for the owner (U9 step 8), so a late rollback does not undo the re-triages, steps or his own edits.
   - Records that the new script wrote after step 6 keep their trailing `## Decision` block. The old script does not read it, so it is harmless.
 
 ---
@@ -1198,6 +1226,8 @@ The fourth-round answers change scope only where noted: 8A (+1 closing condition
 
 How #73 is counted, stated once: #73 is absorbed into #111. Its Estimate field stays 5 under the absorption rule (SKILL.md:203-210; 4A). Its only work, the `Closes #73` note, is inside #111's share of U22, and the 5 is added to no total above. #90 stays outside at its 240.
 
+The plan review's technical fixes (`plan-review-2.md`: decision-stamp freshness and newest record by stamp, settlement writes the record row first, relayed comment by id, inbox binding to the on-screen question and re-listing, async hook and edits, close retry, stored preview and issue-list lookup, partial restore) add about 85 min: #66 +10 (U1), #69 +15 (U9), #111 +15 (U13), #113 +20 (U18, U20), #114 +25 (U16, U17); PR1 1485, PR2 1870, bundle 3355. The figures above stay as the owner accepted them until he answers the fifth round's estimate question.
+
 The board is updated after this plan's review and the owner's answers to it (5A): the estimate line of the Plan step, the Estimate fields, the `plan` comment on #70, and the members moved on.
 
 ---
@@ -1229,4 +1259,12 @@ Also answered: 1A (this merge), 2A (ce-doc-review of this plan, report only), 3A
 
 ## Open Questions
 
-None from the fourth round. Points this plan's ce-doc-review leaves for the owner go to the fifth round (`questions-5.md`, host cache).
+Asked in the fifth round (`questions-5.md`, host cache), from this plan's ce-doc-review (`plan-review-2.md`) and the analysis' third review (`analysis-review-3.md`); until answered, the units named build nothing that depends on them:
+- a declined Reject on an outside idea the owner did not approve (10A chain; U5, U6);
+- the owner's own comment on an outside idea (U5, U6);
+- an issue filed from a forwarded message and forwards while nothing waits (U5, U18, U20);
+- the owner's input once the questioner's daily cap is used up (U16, U18);
+- an approval line tied to the title and body (U5, U6);
+- a closing line naming the outcome of a Reject or outside-idea series (U15, U17);
+- 👍 on the second and later questions of a series (U18);
+- whether the estimates take the review's technical fixes (about +85 min, see Estimates).
