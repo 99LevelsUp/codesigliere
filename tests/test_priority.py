@@ -1354,14 +1354,14 @@ class PendingInstruction(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(t.pending_instruction(issue))
 
-    def test_only_while_no_triage_record_is_newer(self):
-        """Once a record holds it (or a later change of the record replaced it), the comment is spent."""
+    def test_only_while_the_issue_has_no_triage_record(self):
+        """The comment waits for the issue's first record only (owner's answer of 03.12.2026, #46): with a record of
+        any account, older or newer, it never counts; the agent does not take the instruction then."""
         record = said(OLD_RECORD)
-        self.assertEqual(t.pending_instruction(thread(at(record, "2026-11-01T00:20:00Z"),
-                                                      at(said(PENDING), "2026-11-01T00:31:00Z")))[0], "P1")
-        self.assertEqual(t.pending_instruction(thread(at(said(record["body"], "helper", "COLLABORATOR"),
-                                                         "2026-11-01T00:20:00Z"),
-                                                      at(said(PENDING), "2026-11-01T00:31:00Z")))[0], "P1")
+        for older in (at(record, "2026-11-01T00:20:00Z"),
+                      at(said(record["body"], "helper", "COLLABORATOR"), "2026-11-01T00:20:00Z")):
+            with self.subTest(older=older):
+                self.assertIsNone(t.pending_instruction(thread(older, at(said(PENDING), "2026-11-01T00:31:00Z"))))
         for newer in (at(record, "2026-11-01T00:40:00Z"),
                       dict(at(record, "2026-11-01T00:20:00Z"), updatedAt="2026-11-01T00:40:00Z")):
             with self.subTest(newer=newer):

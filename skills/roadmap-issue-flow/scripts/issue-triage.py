@@ -2743,8 +2743,7 @@ def priority_instruction(issue):
     return None
 
 
-# the pending instruction (owner's answer of 03.12.2026, #46): for an issue whose triage record cannot hold the row
-# (none yet, or one by another account), the agent posts this relayed comment from the owner's account, built by
+# the pending instruction (owner's answers of 03.12.2026, #46): for an issue with no triage record yet the agent posts this relayed comment from the owner's account, built by
 # pending_priority_instruction(), and does not set the field. The full triage that makes the record writes the row
 # into it and sets the field (pending_instruction(), no model). Only the owner's own account (association OWNER and
 # his login) counts, and only the whole comment exactly as the script builds it, so neither an outside comment nor a
@@ -2769,9 +2768,11 @@ def pending_priority_instruction(name, when=None, *, sub_issues):
 
 def pending_instruction(issue):
     """The owner's latest pending instruction in a loaded issue as (level, time, row), or None. It counts only while
-    no triage record was changed after it was posted: the record triage makes from it (or a later change of that
-    record, such as the owner's later words replacing the row) spends it."""
+    the issue has no triage record of any account (owner's answer of 03.12.2026, #46): the record triage makes from
+    it spends it, and for an issue with a record the agent does not take the instruction."""
     owner = proj(issue).owner
+    if triage_records(issue):
+        return None
     for c in reversed(issue["comments"]):
         if c["authorAssociation"] != "OWNER" or login(c["author"]) != owner:
             continue
@@ -2779,9 +2780,6 @@ def pending_instruction(issue):
         found = instruction_in(body.rsplit("\n", 1)[-1])       # its last line; then the whole body must match
         if not found or body != pending_body(found[3], found[1]):
             continue
-        posted = iso_time(c["createdAt"])
-        if any(iso_time(r["updatedAt"]) >= posted for r in triage_records(issue)):
-            return None
         return found[:3]
     return None
 
