@@ -460,7 +460,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
   - `settlement`, one case each:
     - every question answered;
     - one answer missing;
-    - own comment after the record;
+    - own comment created after the stamp time;
     - own comment before it (ignored);
     - a record rewritten in place with a new decision: a relayed answer to the old fingerprint and an own comment created before the new stamp are ignored (G1);
     - a record rewritten with an unchanged decision while it is Open keeps its stamp, and an answer given in between still counts (G1);
@@ -470,7 +470,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
     - an unstamped agent block uses the comment's last edit time;
     - empty flag with `park_complete` (HandCleared) and without it (Open);
     - a relayed comment from another account (ignored);
-    - a skeleton-less relayed comment from the owner after the record (`OwnComment`).
+    - a skeleton-less relayed comment from the owner created after the stamp time (`OwnComment`).
   - The flag writers send the verified mutation shapes and raise on an error payload.
   - The triage script loaded by the harness uses the repo copy of the module.
 - **Verification:** the AGENTS.md checks. Then make `settlement` ignore `park_complete` and see a test fail; make `answers_after` ignore the stamp and see a G1 test fail.
