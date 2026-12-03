@@ -1006,20 +1006,28 @@ class InstructionRecord(unittest.TestCase):
         self.addCleanup(harness.reset)
 
     def test_the_row_takes_the_place_of_the_priority_row(self):
-        self.assertEqual(t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN), INSTRUCTED)
+        self.assertEqual(t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=0), INSTRUCTED)
         rows = table(INSTRUCTED)
         self.assertTrue(rows[rows.index(ROW) - 1].startswith("| Estimate |"))
         triaged = t.render_full({"trusted": True}, R(), [], ["seed"], [], "",
                                 ["| Priority | **P3 later** | the nature of the issue: Tooling. |"])
-        again = t.with_priority_instruction(triaged, "P1 now", WHEN)
+        again = t.with_priority_instruction(triaged, "P1 now", WHEN, sub_issues=0)
         self.assertEqual([x for x in table(again) if x.startswith("| Priority")], [ROW])
         self.assertEqual(t.priority_instruction(thread(said(again))), ("P1", WHEN, ROW))
 
     def test_no_row_without_a_decisions_table_or_for_a_name_that_is_no_level(self):
         older = t.TRIAGE_MARK + "\n## Triage (01.11.2026, automatic, haiku high)\n\nA record without the table."
-        self.assertIsNone(t.with_priority_instruction(older, "P1 now", WHEN))
+        self.assertIsNone(t.with_priority_instruction(older, "P1 now", WHEN, sub_issues=0))
         with self.assertRaises(ValueError):
-            t.with_priority_instruction(OLD_RECORD, "urgent", WHEN)
+            t.with_priority_instruction(OLD_RECORD, "urgent", WHEN, sub_issues=0)
+
+    def test_an_umbrella_is_refused_with_the_way_to_set_it(self):
+        """Owner's answer of 03.12.2026 (#46): an umbrella's Priority follows its open sub-issues, so the instruction
+        goes to a specific sub-issue. The count is required: a forgotten one must not pass as "no sub-issues"."""
+        with self.assertRaisesRegex(ValueError, r"umbrella.*give the Priority to a specific sub-issue"):
+            t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN, sub_issues=2)
+        with self.assertRaises(TypeError):
+            t.with_priority_instruction(OLD_RECORD, "P1 now", WHEN)
 
     def test_it_counts_in_the_owner_s_record_with_crlf_line_ends(self):
         self.assertEqual(t.priority_instruction(thread(said(INSTRUCTED.replace("\n", "\r\n"))))[:2], ("P1", WHEN))

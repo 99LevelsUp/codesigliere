@@ -2681,12 +2681,26 @@ def instruction_row(name, when):
     return f"| Priority | **{name}** | {text} |"
 
 
-def with_priority_instruction(body, name, when=None):
-    """For the agent the owner asked in a session to set an issue's Priority (SKILL.md): the body of the issue's
-    triage record with the instruction row in place of its Priority row, or None when the record has no Decisions
-    table. name is the board's option (e.g. "P1 now"); when, an aware datetime, defaults to now."""
+UMBRELLA_REFUSED = ("an umbrella: its Priority follows the most urgent of its open sub-issues, so no instruction is "
+                    "taken for it; ask the owner to give the Priority to a specific sub-issue (the umbrella follows it)")
+
+
+def instruction_name(name, sub_issues):
+    """name, checked for an instruction (owner's answer of 03.12.2026, #46): a board option of a Priority level, for
+    an issue without sub-issues (sub_issues: its count, e.g. load_issue()["subs_total"])."""
+    if sub_issues:
+        raise ValueError(UMBRELLA_REFUSED)
     if not (priority_level(name) and re.fullmatch(r"[^|*\n]+", name)):
         raise ValueError(f"not a Priority option: {name!r}")
+    return name
+
+
+def with_priority_instruction(body, name, when=None, *, sub_issues):
+    """For the agent the owner asked in a session to set an issue's Priority (SKILL.md): the body of the issue's
+    triage record with the instruction row in place of its Priority row, or None when the record has no Decisions
+    table. name is the board's option (e.g. "P1 now"); when, an aware datetime, defaults to now; sub_issues, the
+    issue's count of sub-issues, is required: an umbrella is refused (instruction_name)."""
+    name = instruction_name(name, sub_issues)
     return record_with_priority(body, [instruction_row(name, when or datetime.now(timezone.utc))])
 
 
