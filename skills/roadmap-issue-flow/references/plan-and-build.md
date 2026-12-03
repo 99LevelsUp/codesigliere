@@ -145,15 +145,25 @@ The units the orchestrator stops before are run by Hermes, sequentially.
    recommended". Relay his answer on the issues, then one fix subagent
    (background script) with both report paths, his decisions verbatim in the
    prompt, tests red first per finding.
-6. A fix subagent's questions often follow from his decision or from the code
-   (e.g. a cap is a per-call reservation checked against ACTUAL spend, not a
-   spend): verify and answer them yourself, tell the owner in one line; relay
-   only real new choices.
-7. Second pass: one report-only subagent reads all four personas, marks every
+6. Every question a fix subagent raises goes to the owner, including those
+   whose answer seems to follow from his decision or from the code: give
+   your reading as the recommended option with the evidence (e.g. a cap is
+   a per-call reservation checked against ACTUAL spend). Nothing is decided
+   silently (owner's decision of 03.12.2026, for bundle work in Hermes
+   sessions: "ptej se na všechno", so nothing has to be reverted later).
+
+7. Second pass only when the first pass raised a P1 (owner's decision of
+   03.12.2026): one report-only subagent reads all four personas, marks every
    prior finding fixed / partly / not fixed with file:line, proves each fix by
    mutating it in a temp copy (never the worktree), and reviews the fix diff
-   for new problems. Partly-fixed and new findings go to a second fix round
-   the same way; stop when a pass raises no P1/P2.
+   for new problems. Without a P1 in the first pass, the fix round's tests
+   are the check.
+
+7a. Scope and pace (owner's decision of 03.12.2026, bundle work): an idea or
+   feature that comes up during the bundle becomes its own issue, not part of
+   the bundle; a measurement or bake-off runs only when a decision cannot be
+   made without it.
+
 8. In parallel with the last pass: the plan's live dry runs from the worktree
    (`--dry-run --only ... --mode ...` per member, one sequential script that
    waits and retries while the triage lock is held, outputs to the work dir),
