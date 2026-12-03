@@ -212,7 +212,8 @@ class FakeGitHub:
             self.issues[other]["related"].add(key)
         if fields is not None:
             p = project or self.projects[0]
-            issue["items"][p["id"]] = dict(id=f"PVTI-{repo}-{number}-{p['number']}", fields=dict(fields))
+            issue["items"][p["id"]] = dict(id=f"PVTI-{repo}-{number}-{p['number']}", fields=dict(fields),
+                                           stamps=dict.fromkeys(fields, stamp))
         return issue
 
     def config(self):
@@ -241,6 +242,13 @@ class FakeGitHub:
         c.update(body=body, updated=self._tick())
         if bump_issue:
             issue["updated_at"] = c["updated"]
+
+    def board_edit(self, key, field, value, timed=True):
+        """A person sets a project field on the board (the issue's own updated_at stays). timed False: GitHub gives no
+        updatedAt for the value."""
+        item = self.issues[key]["items"][self.projects[0]["id"]]
+        item["fields"][field] = value
+        item["stamps"][field] = self._tick() if timed else None
 
     def commit_strategy(self, repo):
         """A new commit that touches STRATEGY.md in repo; returns its sha."""
@@ -391,10 +399,15 @@ class FakeGitHub:
     def _project_items(self, issue):
         def single(f, name):
             return {"name": f[name]} if name in f else None
+
+        def timed(item, name):          # the query asks for the Priority value's updatedAt
+            value = single(item["fields"], name)
+            stamp = item.get("stamps", {}).get(name)
+            return value and (dict(value, updatedAt=stamp) if stamp else value)
         nodes = [{"id": item["id"], "project": {"id": pid},
                   "est": {"number": item["fields"]["Estimate"]} if "Estimate" in item["fields"] else None,
                   "next": single(item["fields"], "Next step"), "status": single(item["fields"], "Status"),
-                  "priority": single(item["fields"], "Priority"), "product": single(item["fields"], "Product")}
+                  "priority": timed(item, "Priority"), "product": single(item["fields"], "Product")}
                  for pid, item in issue["items"].items()]
         return {"nodes": nodes}
 
@@ -495,6 +508,7 @@ class FakeGitHub:
         p = self._project_by_id(v["p"])
         issue, name = self._item_issue(p, v["i"]), self._field_name(p, v["f"])
         issue["items"][p["id"]]["fields"].pop(name, None)
+        issue["items"][p["id"]].setdefault("stamps", {}).pop(name, None)
         self._write(issue, "clear", name)
         return {"clearProjectV2ItemFieldValue": {"projectV2Item": {"id": v["i"]}}}
 
@@ -648,6 +662,7 @@ class FakeGitHub:
                 raise UnknownCall(f"unknown option id {args[7]} of field {name}")
         issue["items"][p["id"]]["fields"][name] = value
         self._write(issue, "field", name, value)
+        issue["items"][p["id"]].setdefault("stamps", {})[name] = issue["updated_at"]
         return ""
 
     def _mirror(self, path):

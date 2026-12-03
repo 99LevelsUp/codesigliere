@@ -430,7 +430,7 @@ def gql(query, retry=True, **vars):
 FIELDS = """est:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumberValue{number}}
     next:fieldValueByName(name:"Next step"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-    priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
     product:fieldValueByName(name:"Product"){... on ProjectV2ItemFieldSingleSelectValue{name}}"""
 
 LIST_Q = """query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){
@@ -467,6 +467,7 @@ def project_fields(nodes, project):
     return dict(item=item.get("id"), estimate=None if estimate is None else round(estimate),
                 next_step=(item.get("next") or {}).get("name"), status=(item.get("status") or {}).get("name"),
                 priority=priority_level((item.get("priority") or {}).get("name")),
+                priority_set=(item.get("priority") or {}).get("updatedAt"),
                 product=(item.get("product") or {}).get("name"))
 
 
@@ -2666,8 +2667,9 @@ def record_with_priority(body, rows):
 # the owner's instruction in a session (owner's decision of 03.12.2026, #46, #101): when the owner explicitly asks an
 # agent in a session to set an issue's Priority, the agent puts this row in place of the Priority row of the issue's
 # triage record (with_priority_instruction), then sets the field. Triage keeps that Priority until the owner's later
-# words in the thread say otherwise (held_priority). The row counts only as a whole line of the Decisions table of the
-# issue's triage record (the newest by anyone working on the repository, as find_comment picks it), and only when the
+# words in the thread say otherwise or he changes the field on the board after it (held_priority). The row counts
+# only as a whole line of the Decisions table of the issue's triage record (the newest by anyone working on the
+# repository, as find_comment picks it), and only when the
 # owner's account posted that record: model text never starts a line of a record (neutralise, cell), and bodies and
 # outside authors' comments are never read for it. The time is UTC, to the minute, so his later words can be told apart
 PRIORITY_INSTRUCTION = "Priority set by the owner's instruction in a session, {when} UTC: {name}"
@@ -2794,23 +2796,43 @@ def lifting(issue, held, triggers):
     return {k: v for k, v in triggers.items() if k == "owner-comment"} if later else {}
 
 
+def field_changed(issue):
+    """When the issue's Priority value was last set (GitHub's updatedAt of the field value), or None."""
+    try:
+        return iso_time(issue.get("priority_set"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def held_priority(issue, held, r, triggers, status, next_step):
-    """decide_priority() for an issue whose Priority the owner set in a session: the field gets the instructed level
-    when it holds another value or none (the agent writes the row first and the field last, so an interrupted write
-    is finished here), and the row stays, unless the model's evaluation (r; None: none) changes the value for the
-    owner's later words (lifting()), as decide_priority() does for that trigger alone."""
-    level, _, row = held
+    """decide_priority() for an issue whose Priority the owner set in a session: the row stays, an empty field gets
+    the instructed level, unless the model's evaluation (r; None: none) changes the value for the owner's later words
+    (lifting()), as decide_priority() does for that trigger alone. A field with another value is decided by when it
+    was set (owner's answer of 03.12.2026, #46), against the row's minute: before it, it is an interrupted write of the
+    agent (row first, field last) and gets the instructed level; after that minute, the owner changed it on the board,
+    so it stays and its row says so; with no time, or within that minute, it stays and the change for the report says
+    why (never overwritten silently). A change without a level writes the record and the ledger, not the field."""
+    level, when, row = held
     names = proj(issue).priorities
+    current = issue["priority"]
     later = lifting(issue, held, triggers)
-    if r and later and issue["priority"] is not None:
-        decided = decide_priority(issue["priority"], r, later, issue["trusted"], owner_spoke(issue), status, next_step,
-                                  names)
+    if r and later and current is not None:
+        decided = decide_priority(current, r, later, issue["trusted"], owner_spoke(issue), status, next_step, names)
         if decided[0]:
             return decided
-    if issue["priority"] != level:
-        was = names.get(issue["priority"], "none")
+    if current == level:
+        return None, [row], None
+    changed = None if current is None else field_changed(issue)
+    if current is None or changed and changed < when:
+        was = names.get(current, "none")
         return level, [row], f"Priority {was}->{names[level]} (the owner's instruction in a session)"
-    return None, [row], None
+    if changed and changed >= when + timedelta(minutes=1):
+        stamp = changed.astimezone(timezone.utc).strftime(INSTRUCTION_TIME)
+        board = f"the owner changed it on the board on {stamp} UTC, after his instruction in a session ({names[level]})"
+        return None, [f"| Priority | **{names[current]}** | {board} |"], f"Priority {names[current]} kept: {board}"
+    why = "GitHub gave no time for its change" if changed is None else "it was changed in the minute of the instruction"
+    return None, [row], (f"Priority left at {names[current]}: it differs from the owner's instruction in a session "
+                         f"({names[level]}), and {why}; the owner decides")
 
 
 def keep_instructed(issue, run):
@@ -2829,14 +2851,15 @@ def keep_instructed(issue, run):
 def apply_priority(issue, r, cands, run, rec):
     """A changed Priority: the rows go into the record's Decisions table, then the ledger, then the field (last). An
     issue without a triage record or without its Decisions table gets the rows in its ledger line instead. A kept
-    value writes nothing; so does a Priority the owner set in a session, unless its field is empty (held_priority)."""
+    value writes nothing; so does a Priority the owner set in a session whose field holds it (held_priority), and a
+    change without a level (the field left as it is) writes the record and the ledger only."""
     held, triggers = priority_instruction(issue), run.triggers.get(issue["key"], {})
     if held:
         level, rows, change = held_priority(issue, held, r, triggers, issue["status"], issue["next_step"])
     else:
         level, rows, change = decide_priority(issue["priority"], r, triggers, issue["trusted"], owner_spoke(issue),
                                               issue["status"], issue["next_step"], proj(issue).priorities)
-    if level is None:
+    if not change:
         return []
     found = find_comment(issue, TRIAGE_MARK)
     body = found and record_with_priority(found[1], rows)
@@ -2850,9 +2873,10 @@ def apply_priority(issue, r, cands, run, rec):
     elif not body:
         log(f"{issue['key']}: no triage record with a Decisions table; the Priority rows go to the ledger")
     changes.append(change)
-    rec.update(priority=level, rows=rows)
+    rec.update(priority=level or issue["priority"], rows=rows)
     write_ledger(rec, changes)
-    set_field(issue, "Priority", option=level)
+    if level:
+        set_field(issue, "Priority", option=level)
     return changes
 
 

@@ -77,9 +77,10 @@ class PriorityIsRequired(unittest.TestCase):
 
     def test_priority_is_read_as_its_level(self):
         # the fake GitHub answers every field whatever the query asks, so the queries are checked here: the alias
-        # project_fields reads, the field's name and its single-select value
+        # project_fields reads, the field's name and its single-select value with the time it was set (#46: a hand
+        # change on the board is told from an interrupted write by it)
         asked = re.compile(r"\b" + re.escape('priority:fieldValueByName(name:"Priority")'
-                                             '{... on ProjectV2ItemFieldSingleSelectValue{name}}'))
+                                             '{... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}'))
         for query in (t.LIST_Q, t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
             self.assertRegex(query, asked)
         p = t.Project("o", 1, {"a": {}})
@@ -91,6 +92,11 @@ class PriorityIsRequired(unittest.TestCase):
         self.assertEqual([read(n) for n in PRIORITY], list(t.PRIORITIES))
         self.assertEqual([read(n) for n in ("P2", "Icebox", "", "P1x")], ["P2", None, None, None])
         self.assertIsNone(t.project_fields([], p)["priority"])
+        stamp = "2026-11-01T01:00:01Z"
+        self.assertEqual(t.project_fields([{"id": "I", "project": {"id": "X-PROJECT"},
+                                            "priority": {"name": "P1 now", "updatedAt": stamp}}], p)["priority_set"],
+                         stamp)
+        self.assertIsNone(t.project_fields([], p)["priority_set"])
 
 
 def with_options(b, *names):
@@ -986,6 +992,8 @@ def instruction_row(name):
 
 
 ROW = instruction_row("P1 now")
+BOARD_ROW = ("| Priority | **P3 later** | the owner changed it on the board on 01.11.2026 01:00 UTC, after his "
+             "instruction in a session (P1 now) |")
 # the record as the session agent leaves it, built here without the helper under test
 INSTRUCTED = t.render_full({"trusted": True}, R(), [], ["seed"], [], "", [ROW])
 
@@ -1130,6 +1138,44 @@ class InstructionRound(RoundTest):
         self.assertIn("Priority P3 later->P1 now (the owner's instruction in a session)", r.report)
         self.assertEqual(self.due(r), {})
 
+    def test_a_hand_change_on_the_board_after_it_is_the_owner_s_decision(self):
+        """Owner's answer of 03.12.2026 (#46): the field's value is newer than the row, so the owner changed it on
+        the board: triage leaves the field and the row says so."""
+        self.instructed()
+        self.gh._clock = 3600
+        self.gh.board_edit("a#1", "Priority", "P3 later")       # 01:00:01, the row says 00:30
+        self.gh.commit_strategy("a")
+        r = self.round()
+        self.assertEqual((self.model.calls, self.gh.fields("a#1")["Priority"]), ([], "P3 later"))
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)],
+                         [("comment~", "a#1", "triage"), ("ledger", "a#1", "priority")])
+        self.assertEqual([x for x in table(self.gh.comment("a#1", t.TRIAGE_MARK)) if x.startswith("| Priority")],
+                         [BOARD_ROW])
+        self.assertIn("a#1 [priority] Parser part 1: triage comment updated; Priority P3 later kept: the owner "
+                      "changed it on the board on 01.11.2026 01:00 UTC, after his instruction in a session (P1 now)",
+                      r.report)
+        self.assertEqual([(e["priority"], e["rows"]) for e in r.ledger], [("P3", [BOARD_ROW])])   # the value kept
+        self.assertEqual(self.due(r), {})
+        r = self.round()                                  # nothing to do any more
+        self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
+
+    def test_a_differing_field_without_a_time_or_of_the_row_s_minute_is_left_and_reported(self):
+        for name, clock, timed, why in (
+                ("no time", 3600, False, "GitHub gave no time for its change"),
+                ("the row's minute", 30 * 60 + 29, True, "it was changed in the minute of the instruction")):
+            with self.subTest(name):
+                self.setUp()
+                self.instructed()
+                self.gh._clock = clock
+                self.gh.board_edit("a#1", "Priority", "P3 later", timed=timed)
+                self.gh.commit_strategy("a")
+                r = self.round()
+                self.assertEqual((self.model.calls, self.gh.fields("a#1")["Priority"]), ([], "P3 later"))
+                self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [("ledger", "a#1", "priority")])
+                self.assertEqual(table(self.gh.comment("a#1", t.TRIAGE_MARK)).count(ROW), 1)
+                self.assertIn(f"a#1 [priority] Parser part 1: Priority left at P3 later: it differs from the owner's "
+                              f"instruction in a session (P1 now), and {why}; the owner decides", r.report)
+
     def test_a_dry_run_fills_nothing(self):
         self.leaf(1, record=INSTRUCTED, Priority=None)
         self.checked("a#1")
@@ -1205,6 +1251,24 @@ class InstructionFullTriage(RoundTest):
                                  [("Estimate", 60), ("Priority", "P1 now"), ("Next step", "Brainstorm")])
                 self.assertIn(ROW, table(self.record()))
                 self.changed(r, f"Priority {was}->P1 now (the owner's instruction in a session)")
+
+    def test_a_hand_change_or_a_field_without_a_time_is_left(self):
+        for name, timed, row, change in (
+                ("hand change", True, BOARD_ROW, "Priority P3 later kept: the owner changed it on the board on "
+                                                 "01.11.2026 01:00 UTC, after his instruction in a session (P1 now)"),
+                ("no time", False, ROW, "Priority left at P3 later: it differs from the owner's instruction in a "
+                                        "session (P1 now), and GitHub gave no time for its change; the owner decides")):
+            with self.subTest(name):
+                self.setUp()
+                self.reset_with(Priority="P1 now")
+                self.gh._clock = 3600
+                self.gh.board_edit("a#1", "Priority", "P3 later", timed=timed)
+                self.model.results["a#1"] = evaluated(priority="P2")
+                r = harness.run_round(self.gh, self.model)
+                self.assertEqual(self.field_writes(r), [("Estimate", 60), ("Next step", "Brainstorm")])
+                self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
+                self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [row])
+                self.changed(r, change)
 
     def test_an_empty_field_gets_the_instructed_value_before_any_evaluation(self):
         self.reset_with()
