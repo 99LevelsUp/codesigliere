@@ -105,14 +105,19 @@ estimate ranges.
   traces code flow across states drew more wrong code claims than a large
   text-only one. Rate depth (texts/config; one function's logic; flow across
   parts and states) and risk (untrusted text, GitHub/persistent writes,
-  irreversible or public actions) too, each by its own narrow rater.
-- Until the formulas rest on data (owner's decision): demanding steps
-  (ideation, brainstorm, plan, review, implementation) run on Opus (high;
-  max for large or deep+risky work); a model error there costs hours, the
-  model a few dollars. Selection is a long data-collection process (weeks,
-  dozens of observations) that never gates a bundle; the owner accepts extra
-  cost for judging model quality. Log rating inputs and outcomes (review P1s,
-  owner corrections, retries) with every run.
+  irreversible or public actions) too, each by its own narrow rater (the
+  bundle orchestrator of `plan-and-build.md` used one rater call for both).
+- Owner's decision of 01.12.2026
+  (https://github.com/99LevelsUp/codesigliere/issues/46#issuecomment-7337151243):
+  model selection only collects data for now (weeks or months, dozens of
+  observations; the evaluation comes later, #68, #79), and the owner accepts
+  a somewhat higher cost meanwhile. It covered two things: the duplicate
+  judge's model (opus high, replaced by sonnet high on 03.12.2026, see The
+  duplicate judge) and bundle #46 shipping as one PR without waiting for a
+  model selection. How demanding steps (ideation, brainstorm, plan, review,
+  implementation) choose their models and efforts is pending in #101
+  (owner's decision of 03.12.2026, not implemented yet). Log rating inputs
+  and outcomes (review P1s, owner corrections, retries) with every run.
 - Never count an environment failure (missing tool, auth, quota) as a model
   failure in the stats or as a reason to escalate the model.
 - Quota: `claude -p` runs on the owner's claude.ai subscription, shared with the

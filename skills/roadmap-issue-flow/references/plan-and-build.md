@@ -24,11 +24,15 @@ a bundle is Ready (analysed) and its requirements docs sit in
    row (step Plan) + ledger line + Estimate field per member, a `plan`
    comment on the founding issue, and move members to In progress (Planned)
    once the owner agrees.
-6. Live-skill drift found by the review: carry it to main in its own PR
-   first, then rebase the bundle branch on main so the plan's skill line
-   references stay valid.
+6. Live-skill drift found by the review: carry it into the repo the same
+   day, verbatim as its own commit, in a PR (AGENTS.md; SKILL.md Source).
+   When that PR is not the bundle's own, rebase the bundle branch on main
+   after it is merged, so the plan's skill line references stay valid.
 
 ## Build (owner: through an orchestrator with subagents)
+This is the orchestrator used for bundle #46. How demanding steps choose
+their models and efforts in general is pending in #101 (owner's decision of
+03.12.2026, not implemented yet).
 A script reads the plan's `### U<n>. Title` sections and their
 `**Dependencies:**` lines and runs one implementation subagent per unit in a
 dedicated worktree of the bundle branch (`git worktree add
@@ -37,9 +41,14 @@ dedicated worktree of the bundle branch (`git worktree add
   python3, git); `~/.local/bin` on PATH. Missing tool (exit 127) = stop, never
   a model failure. Install ruff with `pip install --user
   --break-system-packages ruff` when absent.
-- Rate all units once (sonnet high, read-only): depth 1-3, risk 1-3, reason;
-  internal only. Pick: depth 1 & risk 1 -> sonnet high; depth 3 & risk 3 ->
-  opus max; else opus high.
+- Rate all units once in one rater call (sonnet high, read-only) that
+  returns depth 1-3, risk 1-3 and a reason per unit; internal only. Pick:
+  depth 1 & risk 1 -> sonnet high; depth 3 & risk 3 -> opus max; else opus
+  high.
+- The subagent runs without a GitHub login (since 03.12.2026): `GH_TOKEN`
+  and `GITHUB_TOKEN` unset and `GH_CONFIG_DIR` an empty temp dir, so
+  neither `gh` nor a script it starts through `python3` acts with the
+  owner's token.
 - Subagent: `claude -p` with Read/Edit/Write/Bash/Grep/Glob, `--allowedTools`
   limited to python3, ruff, git add/commit/status/diff/log/show and tools/
   scripts; `--disallowedTools` gh, git push/reset/rebase/amend, curl, wget,
@@ -49,8 +58,10 @@ dedicated worktree of the bundle branch (`git worktree add
   Schema: status, commits, red_run, deviations, question_for_owner.
 - The script verifies, never trusting the report: new commits since the
   unit's start, clean tree, every check green. Failure -> one retry with the
-  next model up, told to continue from the tree as it is. Second failure or a
-  question -> stop and tell the owner.
+  next model up, told to continue from the tree as it is; the retry
+  escalates whatever the cause (a quota or auth failure is not told apart
+  from a model failure here, see model-selection.md on environment
+  failures). Second failure or a question -> stop and tell the owner.
 - Pass each unit the reported deviations of the units it depends on: earlier
   agents propose follow-ups for later units (harness gaps etc.).
 - Stop before units that need GitHub, measurements or the owner (PR, deploy,

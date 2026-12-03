@@ -166,9 +166,10 @@ ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
 # GitHub's duplicate marking: a comment that reads "Duplicate of #N" marks its issue as a duplicate of #N in the same
 # repository. Triage posts it bare from DUPLICATE_MARKING, the one exception to the marker rule: GitHub ignores the
-# marking behind a marker line (39-R16's test, owner's decision of 02.12.2026). A comment of exactly that text by the
-# owner or a collaborator, bare or with the marker line triage used before, is triage's own write: never a step
-# record, the owner's words or a mention. The owner writing the same text himself is read the same way.
+# marking behind a marker line (39-R16's test, owner's decision of 02.12.2026). A comment that reads so (any case,
+# surrounding blanks ignored), bare or behind a marker line as triage posted it before, by anyone working on the
+# repository is triage's own write: never a step record, the owner's words or a mention. The owner writing the same
+# text himself is read the same way.
 DUPLICATE_MARKING = "Duplicate of #{number}"
 DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % re.escape(MARK_PREFIX), re.I)
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
