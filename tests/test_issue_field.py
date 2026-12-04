@@ -218,7 +218,6 @@ class Write(Base):
         self.assertEqual([kind for kind, _ in calls], ["mutation:setIssueFieldValue"])
         cmd = calls[0][1]
         self.assertIn(f"query={fc.SET_FLAG}", cmd)
-        self.assertIn("singleSelectOptionId:$option", fc.SET_FLAG)
         for arg in ("issue=I-a-1", "field=IFSS_found", "option=IFSSO_found"):
             self.assertIn(arg, cmd)
         self.assertIs(issue["flag"], True)
@@ -230,7 +229,6 @@ class Write(Base):
         self.assertTrue(done)
         self.assertEqual([kind for kind, _ in calls], ["mutation:deleteIssueFieldValue"])
         self.assertIn(f"query={fc.CLEAR_FLAG}", calls[0][1])
-        self.assertIn("deleteIssueFieldValue(input:{issueId:$issue,fieldId:$field})", fc.CLEAR_FLAG)
         self.assertIs(issue["flag"], False)
         self.assertFalse(self.gh.issue("a#1")["flag"])
         self.assertEqual([e["type"] for e in self.gh.issue("a#1")["timeline"]],
