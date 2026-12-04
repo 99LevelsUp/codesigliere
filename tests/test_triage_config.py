@@ -35,9 +35,13 @@ def board(tag, product=("P",), drop_field=None, drop_option=None):
 NOT_FOUND = "graphql errors: [{'type': 'NOT_FOUND', 'message': 'Could not resolve to a %s'}]"
 
 
-def fake_gql(boards, types=("Bug", "Feature", "Task")):
-    """Answers discovery queries the way GitHub does: something missing is an error, not empty data."""
+def fake_gql(boards, types=("Bug", "Feature", "Task"), fields=None):
+    """Answers discovery queries the way GitHub does: something missing is an error, not empty data. fields: each
+    repository's issue fields (default: harness.issue_fields(), Question with Waiting)."""
     def gql(query, retry=True, **v):
+        if query is t.ISSUE_FIELDS_Q:
+            nodes = (fields or {}).get(v["repo"], harness.issue_fields())
+            return {"repository": {"issueFields": {"nodes": nodes}}}
         if query is t.DISCOVER_Q:
             b = boards.get((v["owner"], v["n"]))
             if not b:

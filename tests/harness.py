@@ -122,6 +122,17 @@ REPO_LABELS = ("bug", "documentation", "duplicate", "enhancement", "good first i
                "question", "wontfix", "security", "needs-prototype", "needs-bakeoff")
 COMMENTS_JQ = ".[] | {id, body, author_association, login: .user.login} | @json"
 MUTATION_RE = re.compile(r"\s*mutation\([^)]*\)\{(\w+)\(")
+# the ids of the user-level issue field Question and its option Waiting as the owner created them (doc :24); only test
+# data: the script finds both by name (69-R3)
+QUESTION_ID, WAITING_ID = "IFSS_kgDOAwdjZQ", "IFSSO_kgDOBU3JVQ"
+
+
+def issue_fields(field_id=QUESTION_ID, option_id=WAITING_ID, options=None):
+    """A repository's issue fields as GitHub answers the script's lookup: the text field Bundle and the single select
+    Question with its options (options: names to ids; default Waiting only)."""
+    options = {"Waiting": option_id} if options is None else options
+    return [{"id": "IFT_bundle", "name": "Bundle"},
+            {"id": field_id, "name": "Question", "options": [{"id": i, "name": n} for n, i in options.items()]}]
 
 
 def comment(body, author=None, association="OWNER"):
@@ -171,12 +182,14 @@ class FakeGitHub:
     on anything else. Every write is appended to `writes` in order and bumps the issue's updated_at; an edited
     comment also gets its own updated stamp. What people do between rounds goes through edit_issue, add_comment
     and edit_comment; strategy holds each repository's commits that touched STRATEGY.md (oldest first) and
-    milestones its open milestones' titles."""
+    milestones its open milestones' titles. issue_fields holds each repository's issue fields (issue_fields() by
+    default; [] = the owner has not created Question there); an issue's flag is set and cleared by the script's
+    mutations or by a person (flag_by_hand), and each change appends an event to the issue's timeline."""
 
     def __init__(self, repos=None, owner="o", number=1):
         self.projects, self.owners, self.issues = [], {}, {}
         self.labels, self.search, self.git_log = {}, {}, {}
-        self.strategy, self.milestones = {}, {}
+        self.strategy, self.milestones, self.issue_fields = {}, {}, {}
         self.writes, self.calls, self.faults = [], [], []
         self._clock, self._comment_id = 0, 100
         if repos:
@@ -200,18 +213,21 @@ class FakeGitHub:
         """A repository; one that is not in a project acts as a foreign repository."""
         self.owners[repo] = owner
         self.labels.setdefault(repo, set(REPO_LABELS))
+        self.issue_fields.setdefault(repo, issue_fields())
 
     def add_issue(self, repo, number, title=None, body="", state="OPEN", reason=None, author=None,
                   association="OWNER", type=None, milestone=None, labels=(), comments=(), fields=None,
-                  parent=None, related=(), reopened=0, project=None):
-        """An issue; fields (a dict, possibly empty) puts it on the project board with those values."""
+                  parent=None, related=(), reopened=0, project=None, flag=False):
+        """An issue; fields (a dict, possibly empty) puts it on the project board with those values; flag True: it
+        carries the flag (the field Question set to Waiting)."""
         key = t.issue_key(repo, number)
         stamp = self._tick()
         issue = dict(key=key, repo=repo, number=number, id=f"I-{repo}-{number}", title=title or f"Issue {number}",
                      body=body, state=state, reason=reason, closed_at="2026-11-02T10:00:00Z" if state == "CLOSED"
                      else None, author=author or self.owners[repo], association=association, type=type,
                      milestone=milestone, labels=list(labels), comments=[], subs=[], parent=parent,
-                     related=set(related), reopened=reopened, items={}, created_at=stamp, updated_at=stamp)
+                     related=set(related), reopened=reopened, items={}, created_at=stamp, updated_at=stamp,
+                     flag=flag, timeline=[])
         self.issues[key] = issue
         for c in comments:
             self._add_comment(issue, c["body"], c["author"] or self.owners[repo], c["association"])
@@ -251,6 +267,11 @@ class FakeGitHub:
         c.update(body=body, updated=self._tick())
         if bump_issue:
             issue["updated_at"] = c["updated"]
+
+    def flag_by_hand(self, key, on, actor=None):
+        """A person sets (on True) or clears the flag of an issue in the UI; GitHub bumps the issue's updated_at."""
+        issue = self.issues[key]
+        issue["updated_at"] = self._flag(issue, on, actor or self.owners[issue["repo"]])
 
     def board_edit(self, key, field, value, timed=True):
         """A person sets a project field on the board (the issue's own updated_at stays). timed False: GitHub gives no
@@ -310,6 +331,20 @@ class FakeGitHub:
         c = dict(id=self._comment_id, author=author, association=association, body=body, created=stamp, updated=stamp)
         issue["comments"].append(c)
         return c
+
+    def _flag(self, issue, on, actor):
+        """Sets or clears the issue's flag and appends the timeline event GitHub records; returns its time."""
+        stamp = self._tick()
+        issue["flag"] = on
+        issue["timeline"].append(dict(type="IssueFieldAddedEvent" if on else "IssueFieldRemovedEvent",
+                                      field="Question", value="Waiting" if on else None, actor=actor, at=stamp))
+        return stamp
+
+    def question_ids(self, repo):
+        """(field id, option id) of Question and its option Waiting in repo, or None where either is missing."""
+        field = next((f for f in self.issue_fields.get(repo, ()) if f["name"] == "Question"), None)
+        option = next((o["id"] for o in (field or {}).get("options", ()) if o["name"] == "Waiting"), None)
+        return (field["id"], option) if option else None
 
     def _failure(self, cmd, detail):
         label = " ".join(cmd[:3])
@@ -385,9 +420,10 @@ class FakeGitHub:
                 variables[k] = int(v) if flag == "-F" else v
         queries = {t.LIST_Q: self._list, t.ISSUE_Q_FULL: lambda v: self._issue_q(v, True),
                    t.ISSUE_Q_LEAN: lambda v: self._issue_q(v, False), t.BRIEF_Q: self._brief,
-                   t.DISCOVER_Q: self._discover, t.TYPES_Q: self._types}
+                   t.DISCOVER_Q: self._discover, t.TYPES_Q: self._types, t.ISSUE_FIELDS_Q: self._issue_fields}
         names = {t.LIST_Q: "LIST_Q", t.ISSUE_Q_FULL: "ISSUE_Q_FULL", t.ISSUE_Q_LEAN: "ISSUE_Q_LEAN",
-                 t.BRIEF_Q: "BRIEF_Q", t.DISCOVER_Q: "DISCOVER_Q", t.TYPES_Q: "TYPES_Q"}
+                 t.BRIEF_Q: "BRIEF_Q", t.DISCOVER_Q: "DISCOVER_Q", t.TYPES_Q: "TYPES_Q",
+                 t.ISSUE_FIELDS_Q: "ISSUE_FIELDS_Q"}
         if query in queries:
             handler, kind = queries[query], f"graphql:{names[query]}"
         else:
@@ -420,6 +456,11 @@ class FakeGitHub:
                  for pid, item in issue["items"].items()]
         return {"nodes": nodes}
 
+    @staticmethod
+    def _field_values(issue):
+        """The issue's issueFieldValues as the script's fragment reads them."""
+        return {"nodes": [{"name": "Waiting", "field": {"name": "Question"}}] if issue["flag"] else []}
+
     def _repo_issues(self, owner, repo):
         if self.owners.get(repo) != owner:
             self._not_found(f"a Repository with the name '{owner}/{repo}'.")
@@ -433,7 +474,7 @@ class FakeGitHub:
                   "authorAssociation": i["association"], "updatedAt": i["updated_at"],
                   "milestone": {"title": i["milestone"]} if i["milestone"] else None,
                   "comments": {"nodes": [{"updatedAt": c["updated"]} for c in i["comments"][-30:]]},
-                  "timelineItems": {"totalCount": i["reopened"]},
+                  "timelineItems": {"totalCount": i["reopened"]}, "issueFieldValues": self._field_values(i),
                   "subIssues": {"totalCount": len(i["subs"]), "nodes": [
                       {"number": self.issues[s]["number"], "repository": self._repo_nwo(self.issues[s]["repo"])}
                       for s in i["subs"]]},
@@ -470,6 +511,7 @@ class FakeGitHub:
             "milestone": {"title": i["milestone"]} if i["milestone"] else None,
             "labels": {"nodes": [{"name": n} for n in i["labels"]]},
             "timelineItems": {"totalCount": i["reopened"]}, "parent": parent,
+            "issueFieldValues": self._field_values(i),
             "subIssues": {"totalCount": len(i["subs"]), "nodes": [
                 {"number": s["number"], "title": s["title"], "state": s["state"],
                  "repository": self._repo_nwo(s["repo"])} for s in map(self.issues.get, i["subs"])]},
@@ -505,6 +547,33 @@ class FakeGitHub:
         self._repo_issues(v["owner"], v["repo"])
         return {"repository": {"issueTypes": {"nodes": [{"id": f"IT-{v['owner']}-{n}", "name": n}
                                                         for n in t.ISSUE_TYPES]}}}
+
+    def _issue_fields(self, v):
+        self._repo_issues(v["owner"], v["repo"])
+        return {"repository": {"issueFields": {"nodes": copy.deepcopy(self.issue_fields[v["repo"]])}}}
+
+    def _flag_mutation(self, v, cmd, query, keys):
+        """The issue of a flag mutation, after checking that the query is the contract's verified one and that the
+        ids are the repository's own Question and Waiting (GitHub would refuse others)."""
+        if f"query={query}" not in cmd or set(v) != keys:
+            raise UnknownCall(f"not the contract's flag mutation: {cmd[3:]}")
+        issue = self._by_id(v["issue"], cmd)
+        ids = self.question_ids(issue["repo"])
+        if not ids or v["field"] != ids[0] or v.get("option", ids[1]) != ids[1]:
+            raise UnknownCall(f"{v['field']}/{v.get('option')} is not Question/Waiting of {issue['repo']}")
+        return issue
+
+    def _m_setIssueFieldValue(self, v, cmd):
+        issue = self._flag_mutation(v, cmd, fc.SET_FLAG, {"issue", "field", "option"})
+        self._flag(issue, True, self.owners[issue["repo"]])         # the token is the owner's
+        self._write(issue, "flag", True)
+        return {"setIssueFieldValue": {"clientMutationId": None}}
+
+    def _m_deleteIssueFieldValue(self, v, cmd):
+        issue = self._flag_mutation(v, cmd, fc.CLEAR_FLAG, {"issue", "field"})
+        self._flag(issue, False, self.owners[issue["repo"]])
+        self._write(issue, "flag", False)
+        return {"deleteIssueFieldValue": {"clientMutationId": None}}
 
     def _m_addProjectV2ItemById(self, v, cmd):
         p, issue = self._project_by_id(v["p"]), self._by_id(v["c"], cmd)

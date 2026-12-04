@@ -233,6 +233,7 @@ class Project:
         self.owner, self.number, self.repos = owner, number, repos
         self.id, self.fields, self.options, self.types = None, {}, {}, {}
         self.priorities = {}    # level -> the board's option name (discover)
+        self.questions = {}     # repository -> (field id, option id) of the flag, None without the field (discover)
 
     def __repr__(self):
         return f"{self.owner}/projects/{self.number}"
@@ -251,6 +252,11 @@ class Project:
     def labels(self, repo):
         """Labels triage may set in repo, with what each means."""
         return {**COMMON_LABELS, **self.repos[repo].get("labels", {})}
+
+    def question(self, repo):
+        """(field id, option id) of the flag, the issue field Question and its option Waiting, in repo; None where
+        the repository lacks either (69-R3: triage then writes everything but the flag there)."""
+        return self.questions.get(repo)
 
 
 PROJECTS = []           # the configured projects that discovery accepted
@@ -300,6 +306,20 @@ DISCOVER_Q = ("query($owner:String!,$n:Int!){repositoryOwner(login:$owner){"
               f"... on Organization{{projectV2(number:$n){{{_PROJECT_SEL}}}}}}}}}")
 TYPES_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  issueTypes(first:25){nodes{id name}}}}"""
+# the repository's issue fields, for the flag (69-R3); the shape is not confirmed against GitHub yet (A1, checked live
+# by the migration's dry run)
+ISSUE_FIELDS_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
+ issueFields(first:50){nodes{... on IssueFieldCommon{id name} ... on IssueFieldSingleSelect{options{id name}}}}}}"""
+
+
+def question_ids(nodes):
+    """(field id, option id) of the flag among a repository's issue fields, both found by name, or None."""
+    for node in nodes:
+        if (node or {}).get("name") == flow_contract.FLAG_FIELD:
+            option = next((o.get("id") for o in node.get("options") or ()
+                           if (o or {}).get("name") == flow_contract.FLAG_OPTION), None)
+            return (node["id"], option) if node.get("id") and option else None
+    return None
 
 
 def lookup(what, query, **variables):
@@ -354,6 +374,9 @@ def discover(project):
         if project.types and any(project.types[t] != types[t] for t in ISSUE_TYPES):
             raise ConfigError(f"{project}: the repositories have different issue types")
         project.types = types
+        # a missing flag field is not a configuration error: the repository runs without the flag (69-R3)
+        fields = lookup(f"{project.owner}/{name}", ISSUE_FIELDS_Q, owner=project.owner, repo=name).get("repository")
+        project.questions[name] = question_ids(((fields or {}).get("issueFields") or {}).get("nodes") or ())
 
 
 def use_projects(projects):
@@ -459,19 +482,21 @@ LIST_Q = """query($owner:String!,$repo:String!,$after:String){repository(owner:$
   nodes{number title state stateReason authorAssociation updatedAt milestone{title}
    comments(last:%d){nodes{updatedAt}}
    timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
+   %s
    subIssues(first:100){totalCount nodes{number repository{nameWithOwner}}}
-   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % (STAMP_COMMENTS, FIELDS)
+   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % (STAMP_COMMENTS, flow_contract.FIELD_VALUES, FIELDS)
 
 ISSUE_Q = """query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){issue(number:$n){
  id number title body state stateReason closedAt updatedAt authorAssociation author{login} issueType{name}
  milestone{title}
  labels(first:50){nodes{name}}
  timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
+ %s
  parent{number title repository{nameWithOwner} %%s}
  subIssues(first:100){totalCount nodes{number title state repository{nameWithOwner}}}
  relatesTo(first:100){totalCount nodes{number repository{nameWithOwner}}}
  comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt body}}
- projectItems(first:20){nodes{id project{id} %s}}}}}""" % FIELDS
+ projectItems(first:20){nodes{id project{id} %s}}}}}""" % (flow_contract.FIELD_VALUES, FIELDS)
 ISSUE_Q_FULL = ISSUE_Q % ("subIssues(first:100){nodes{id number title state body authorAssociation "
                           "repository{nameWithOwner}}}")
 ISSUE_Q_LEAN = ISSUE_Q % ""
@@ -488,6 +513,12 @@ def project_fields(nodes, project):
                 priority=priority_level((item.get("priority") or {}).get("name")),
                 priority_set=(item.get("priority") or {}).get("updatedAt"),
                 product=(item.get("product") or {}).get("name"))
+
+
+def read_flag(node, repo):
+    """The flag of an issue node read with FIELD_VALUES (69-R2): True or False, None where repo has no field Question,
+    so an empty value there never reads as a flag cleared by hand (69-R3)."""
+    return flow_contract.flag_value(node) if proj(repo).question(repo) else None
 
 
 def wanted_mode(s, state):
@@ -535,7 +566,7 @@ def list_index():
                                   reopened=n["timelineItems"]["totalCount"] > 0,
                                   subs=[k for k in map(node_key, n["subIssues"]["nodes"]) if k],
                                   subs_total=n["subIssues"]["totalCount"], seen=stamp(n),
-                                  milestone=(n["milestone"] or {}).get("title"),
+                                  milestone=(n["milestone"] or {}).get("title"), flag=read_flag(n, repo),
                                   **project_fields(n["projectItems"]["nodes"], project))
             if not d["pageInfo"]["hasNextPage"]:
                 break
@@ -560,7 +591,7 @@ def load_issue(repo, number, lean=False):
                 subs=n["subIssues"]["nodes"], subs_total=n["subIssues"]["totalCount"], comments=comments,
                 related={k for k in map(node_key, n["relatesTo"]["nodes"]) if k},
                 related_complete=n["relatesTo"]["totalCount"] <= len(n["relatesTo"]["nodes"]),
-                **project_fields(n["projectItems"]["nodes"], project))
+                flag=read_flag(n, repo), **project_fields(n["projectItems"]["nodes"], project))
 
 
 def refresh_mirrors():
@@ -1548,6 +1579,31 @@ def set_status(issue, status, dry, changes, why=""):
         set_field(issue, "Status", option=status)
     changes.append(f"Status {issue['status'] or 'none'}->{status}{why}")
     issue["status"] = status
+
+
+def set_flag(issue, dry, changes, why=""):
+    """Sets the flag, the issue field Question to Waiting (69-R2), through the contract's mutation; Status and Next step
+    stay. False, writing nothing, where the repository has no field (69-R3: the caller's record says the flag is not
+    set); a dry run only plans the write."""
+    return _write_flag(issue, True, dry, changes, why)
+
+
+def clear_flag(issue, dry, changes, why=""):
+    return _write_flag(issue, False, dry, changes, why)
+
+
+def _write_flag(issue, on, dry, changes, why):
+    ids = proj(issue).question(issue["repo"])
+    if not ids:
+        return False
+    if not dry:
+        if on:
+            flow_contract.set_flag(gql, issue["id"], *ids)
+        else:
+            flow_contract.clear_flag(gql, issue["id"], ids[0])
+    changes.append(f"flag {'set' if on else 'cleared'}{why}")
+    issue["flag"] = on
+    return True
 
 
 def ensure_item(issue, dry, empty_status, changes):
@@ -3479,6 +3535,12 @@ def configure(path, state, notices):
             continue
         notice_once(state, str(project), None, "", notices)
         accepted.append(project)
+        for repo in project.repos:      # once a day while it lasts (the date is part of the problem), forgotten when fixed
+            notice_once(state, f"flag {project.owner}/{repo}", None if project.question(repo)
+                        else f"missing {datetime.now():%Y-%m-%d}",
+                        f"{project.owner}/{repo}: no issue field {flow_contract.FLAG_FIELD} with the option "
+                        f"{flow_contract.FLAG_OPTION}; triage goes on there without the flag until the owner creates it",
+                        notices)
     use_projects(accepted)
     if not accepted:
         raise ConfigError("no configured project can run")
