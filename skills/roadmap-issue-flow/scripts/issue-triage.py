@@ -2293,7 +2293,8 @@ def finish_flag(s, pending, run, changes):
             set_flag(s, run.dry, [])
         pending["flagged"] = True
         run.save()
-    set_field(s, "Next step", option="Reject")
+    if s["next_step"] != "Reject":
+        set_field(s, "Next step", option="Reject")
     if key in run.index:     # the observation pass of this round reads the index, which holds the round's start
         run.index[key].update(next_step="Reject", flag=s["flag"])
     if not ids:
@@ -2308,9 +2309,10 @@ def finish_flags(run):
     dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger, the flag and Next
     step Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
     original (the record write failed, the owner edited it, or a re-triage rewrote it, which withdraws its own open
-    question with the flag). When the owner cleared the flag it set meanwhile (P5A) or Next step is Reject already,
-    the observation pass takes it (dup_flags), which reads whether he rejected the pair; a change of the Status, the
-    phase only, is no answer. A failed read or write waits for the next round; a dry run leaves the entries alone."""
+    question with the flag). When the owner cleared the flag it set meanwhile (P5A), the observation pass takes it
+    (dup_flags), which reads whether he rejected the pair; a change of the Status, the phase only, is no answer, and a
+    Next step already Reject still gets the flag. A failed read or write waits for the next round; a dry run leaves the
+    entries alone."""
     pending = run.state["dup_pending"]
     for key, entry in list(pending.items()) if not run.dry else ():
         repo, _, n = key.partition("#")
@@ -2324,7 +2326,7 @@ def finish_flags(run):
                 pending.pop(key)
                 run.save()
                 continue
-            if s["next_step"] == "Reject" or (entry["flagged"] and s["flag"] is False):
+            if entry["flagged"] and s["flag"] is False:
                 run.state["dup_flags"][key] = entry["originals"]       # the observation pass reads what happened
                 pending.pop(key)
                 run.save()
@@ -2522,10 +2524,11 @@ def park_view(issue, run):
     not_set = bool(row) and row[1].startswith("not set")
     asked = row and ASKED_RE.search(row[2])
     settled = None
-    # KTD4: a park is complete when the board's Next step is the record's and no write of it is pending; only then
-    # can an empty flag be the owner's hand-clear
+    # KTD4: a park is complete when the board's Next step is the record's and no write of it is pending (a duplicate
+    # flagged in place included); only then can an empty flag be the owner's hand-clear
     complete = bool(body) and (issue["next_step"] == (next_row(body) or [None, None])[1]
-                               and issue["key"] not in run.state.get("park_pending", {}))
+                               and issue["key"] not in run.state.get("park_pending", {})
+                               and issue["key"] not in run.state.get("dup_pending", {}))
     if kind:
         series, own = flow_contract.answers_after(record, issue["comments"], proj(issue).owner)
         settled = flow_contract.settlement(decision, series, own, None if not_set else issue["flag"], complete)
@@ -2945,12 +2948,13 @@ def apply_full(issue, r, cands, run, rec):
     if (view.kind == "reject" and s and s.state == flow_contract.OWN_COMMENT and r["next_step"] != "Reject"
             and not declined and view.asked == digest and own_link(s.comment)):
         # 9A: after the owner's own comment on triage's Reject, a re-triage that drops the Reject keeps his decline,
-        # and the pairs that flagged the issue as a probable duplicate count as rejected by him (N15A)
+        # and a pair that flagged the issue as a probable duplicate and that this check judged no duplicate counts as
+        # rejected by him (N15A); one the check could not judge is judged again later
         kept.append(flow_contract.decline_line(today_cz(), own_link(s.comment), digest))
-        judged = {p[side]["key"] for p in confirmed(check) for side in ("original", "duplicate")}
+        cleared = {sides(p, key)[1]["key"] for p in check.pairs if p["verdict"] and not p["verdict"]["duplicate"]}
         for label, lines in dup_groups(view.body):
             for k in (line_key(x[2:]) for x in lines if label in (DUP_FLAGGED, DUP_ALSO)):
-                if k not in judged:
+                if k in cleared:
                     check.carried.setdefault(k, rejected_line(k, run.index, TAKEN_OUT))
     dup = dup_block(check, key)
     flag_ids = proj(issue).question(issue["repo"])
