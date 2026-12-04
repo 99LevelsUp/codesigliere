@@ -3079,7 +3079,7 @@ def run_umbrellas(run):
             if status and status != issue["status"]:
                 set_status(issue, status, dry, changes)
             if issue["flag"]:
-                clear_flag(issue, dry, changes, " (an umbrella never waits for the owner; it was set by hand)")
+                clear_flag(issue, dry, changes, " (an umbrella never waits for the owner)")
             basis = f"sum of {counted} sub-issues" + (f"; {missing} without an estimate" if missing else "")
             est_changed = new_est is not None and new_est != issue["estimate"]
             if est_changed:
