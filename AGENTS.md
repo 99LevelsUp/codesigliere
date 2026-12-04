@@ -23,6 +23,7 @@ This repository is the source of truth. Hermes runs live copies:
 |---|---|
 | `skills/roadmap-issue-flow/` | `~/.hermes/skills/software-development/roadmap-issue-flow/` |
 | `skills/roadmap-issue-flow/scripts/issue-triage.py` | `~/.hermes/scripts/issue-triage.py` (cron scripts must be real files under `~/.hermes/scripts`; the scheduler rejects symlinks that point outside) |
+| `skills/roadmap-issue-flow/scripts/flow_contract.py` | `~/.hermes/scripts/flow_contract.py`: the shared park contract module the triage script loads from its own directory (a real file for the same reason as the script) |
 | `hermes/cron/issue-triage.json` | the cron job in `~/.hermes/cron/jobs.json` |
 | `hermes/triage-config.json` | `~/.hermes/data/issue-triage/config.json`: the projects and repositories triage serves |
 
