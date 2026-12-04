@@ -103,7 +103,8 @@ def load_migration():
         spec.loader.exec_module(m)
         m.bind(t, fc)
         m.DIR = redirect(m.DIR)
-        EXTRA_QUERIES.update({m.OPTIONS_Q: ("OPTIONS_Q", "_options_q"), m.ITEMS_Q: ("ITEMS_Q", "_board_items")})
+        EXTRA_QUERIES.update({m.OPTIONS_Q: ("OPTIONS_Q", "_options_q"), m.ITEMS_Q: ("ITEMS_Q", "_board_items"),
+                              m.FLAG_EVENTS_Q: ("FLAG_EVENTS_Q", "_flag_events")})
         _migration.append(m)
     return _migration[0]
 
@@ -373,7 +374,8 @@ class FakeGitHub:
         stamp = self._tick()
         issue["flag"] = on
         issue["timeline"].append(dict(type="IssueFieldAddedEvent" if on else "IssueFieldRemovedEvent",
-                                      field="Question", value="Waiting" if on else None, actor=actor, at=stamp))
+                                      field="Question", value="Waiting" if on else None, actor=actor, at=stamp,
+                                      id=f"IFE-{issue['key']}-{len(issue['timeline']) + 1}"))
         return stamp
 
     def question_ids(self, repo):
@@ -618,6 +620,15 @@ class FakeGitHub:
                  for i in items[start:start + 100]]
         page = {"pageInfo": {"hasNextPage": start + 100 < len(items), "endCursor": str(start + 100)}, "nodes": nodes}
         return {"repositoryOwner": {"projectV2": {"items": page}}}
+
+    def _flag_events(self, v):
+        """The migration tool's read of an issue's newest issue-field changes in its timeline (oldest first)."""
+        issue = next((i for i in self.issues.values() if i["id"] == v["id"]), None)
+        if not issue:
+            self._not_found(f"a node with the global id of '{v['id']}'")
+        return {"node": {"timelineItems": {"nodes": [
+            {"__typename": e["type"], "id": e["id"], "createdAt": e["at"], "issueField": {"name": e["field"]}}
+            for e in issue["timeline"][-50:]]}}}
 
     OPTION_INPUT_RE = re.compile(r'\{(?:id:("(?:[^"\\]|\\.)*"),)?name:("(?:[^"\\]|\\.)*"),color:([A-Z]+),'
                                  r'description:("(?:[^"\\]|\\.)*")\}')

@@ -510,11 +510,62 @@ class Restore(MigrationTest):
         out = self.ok("restore", "--apply")
         self.assertEqual((self.next_step(8), self.status(4)), ("Brainstorm", "Ready"))
         self.assertTrue(self.triage(2).endswith("edited"))
-        self.assertEqual((self.status(2), self.next_step(2), self.flag(2)), ("Reject proposed", "Reject", False))
-        self.assertEqual((self.status(3), self.next_step(3)), ("Needs decision", "Brainstorm"))
+        # an item is put back as a unit: one of its writes changed, so nothing of it is (its flag, Status included)
+        self.assertEqual((self.status(2), self.next_step(2), self.flag(2)), ("Backlog", "Reject", True))
+        self.assertIs(self.flag(4), True)
+        self.assertEqual((self.status(3), self.next_step(3), self.flag(3)), ("Needs decision", "Brainstorm", False))
         for key in ("a#8", "a#4", "a#2"):
             self.assertIn(key, out)
         self.assertNotIn("Triage", self.options("Next step"))       # no item holds it any more
+
+    def listed(self, out, key):
+        return [x for x in out.splitlines() if x.startswith(key + ":") and "listed for the owner" in x]
+
+    def test_restore_clears_a_flag_only_while_it_is_the_one_move_set(self):
+        """The owner cleared the flag move set and set it again: the flag is his now, so the item is listed whole and
+        keeps its flag, its Status and its record."""
+        self.board()
+        self.migrate()
+        body = self.triage(2)
+        self.gh.flag_by_hand("a#2", False)
+        self.gh.flag_by_hand("a#2", True)
+        out = self.ok("restore", "--apply")
+        self.assertEqual((self.status(2), self.next_step(2), self.flag(2), self.triage(2)),
+                         ("Backlog", "Reject", True, body))
+        self.assertTrue(self.listed(out, "a#2"), out)
+        self.assertNotIn("a#2: flag cleared", out)
+        self.assertEqual((self.status(9), self.flag(9)), ("Backlog", False))      # the others are put back
+        self.assertEqual((self.status(3), self.flag(3)), ("Needs decision", False))
+
+    def test_restore_never_brings_back_a_reject_the_owner_settled(self):
+        """The owner cleared the flag of a moved Reject (his decline), Next step became Brainstorm and the brainstorm
+        parked with the flag: restore lists the item and leaves Status, flag and record as they are."""
+        self.board()
+        self.migrate()
+        body = self.triage(2)
+        self.gh.flag_by_hand("a#2", False)
+        self.gh.board_edit("a#2", "Next step", "Brainstorm")
+        self.gh.add_comment("a#2", BRAINSTORM + DECISION)
+        self.gh.flag_by_hand("a#2", True)
+        out = self.ok("restore", "--apply")
+        self.assertEqual((self.status(2), self.next_step(2), self.flag(2), self.triage(2)),
+                         ("Backlog", "Brainstorm", True, body))
+        self.assertTrue(self.listed(out, "a#2"), out)
+        self.assertFalse([x for x in out.splitlines() if x.startswith("a#2: ") and "->" in x], out)
+
+    def test_a_stopped_restore_finishes_its_items_on_the_next_run(self):
+        self.board()
+        self.ok("snapshot", "--apply")
+        before = self.snapshot_state()
+        self.ok("rename", "--apply")
+        self.ok("move", "--apply")
+        self.gh.fail("mutation:deleteIssueFieldValue", "HTTP 422: something broke", times=1,
+                     when=lambda cmd: "issue=I-a-2" in cmd)
+        code, out = self.cli("restore", "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertEqual((self.status(2), self.flag(2)), ("Reject proposed", True))      # stopped inside the item
+        self.ok("restore", "--apply")
+        self.assertEqual(self.snapshot_state(), before)
 
     def test_restore_keeps_triage_while_an_item_it_did_not_revert_holds_it(self):
         self.board()

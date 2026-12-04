@@ -31,10 +31,12 @@ first. The commands, in the runbook's order:
   remove    drops Status Needs decision and Reject proposed and Next step Decide; refused while any item holds one.
   diff      the snapshot against now, as a table for the owner; fails when an item lost its Status or left the board.
   restore   the rollback: the old options back (renamed back with their ids, removed ones re-created with their
-            attributes), then every item's Status, Next step, flag and triage record back to the snapshot where it
-            still holds what rename or move wrote, then Triage removed while no item holds it. Everything changed
-            since is listed for the owner and left as it is. A finished restore ends the attempt: the next
-            snapshot may start another one.
+            attributes), then each item move wrote put back to the snapshot as one unit (Status, Next step, flag and
+            triage record), only while every one of its writes still holds what move wrote (the flag: while its
+            newest change in the timeline is move's own write); an item with any of them changed since is listed
+            for the owner and nothing of it is put back. Then Triage is removed while no item holds it. Everything
+            else changed since is listed for the owner and left as it is. A finished restore ends the attempt: the
+            next snapshot may start another one.
 Writes are paced at one a second; the first failed write stops the command, and its report so far is kept.
 Snapshots and reports live in DIR. The tool reuses the triage script's GitHub access, configuration and project
 registry and the park contract; it runs with the cron paused (runbook step 1).
@@ -81,6 +83,13 @@ def _owner_query(selection, args="$owner:String!,$n:Int!"):
 
 # the script's DISCOVER_Q reads only ids and names; the snapshot and restore need every attribute
 OPTIONS_Q = _owner_query(_OPTIONS_SEL)
+# the newest changes of an issue's fields in its timeline (from GitHub's GraphQL schema reference; not yet run against
+# GitHub): restore reverts the flag only while the newest change of Question is the event of the migration's own write
+_FIELD_EVENT = "id createdAt issueField{... on IssueFieldCommon{name}}"
+FLAG_EVENTS_Q = ("query($id:ID!){node(id:$id){... on Issue{timelineItems(last:50,itemTypes:[ISSUE_FIELD_ADDED_EVENT,"
+                 "ISSUE_FIELD_CHANGED_EVENT,ISSUE_FIELD_REMOVED_EVENT]){nodes{__typename "
+                 f"... on IssueFieldAddedEvent{{{_FIELD_EVENT}}} ... on IssueFieldChangedEvent{{{_FIELD_EVENT}}} "
+                 f"... on IssueFieldRemovedEvent{{{_FIELD_EVENT}}}}}}}}}}}")
 ITEMS_Q = None             # needs the contract's FIELD_VALUES: bind() builds it
 
 t = fc = None              # the triage script and the park contract, bound by bind()
@@ -183,6 +192,14 @@ def name(v):
     return (v or {}).get("name")
 
 
+def flag_event(issue_id):
+    """The id of the newest change of the flag field (Question) in an issue's timeline, or None without one."""
+    nodes = ((((t.gql(FLAG_EVENTS_Q, id=issue_id) or {}).get("node") or {}).get("timelineItems") or {}).get("nodes")
+             or ())
+    mine = [n for n in nodes if ((n or {}).get("issueField") or {}).get("name") == fc.FLAG_FIELD]
+    return mine[-1]["id"] if mine else None
+
+
 # files and writes
 
 def path(name):
@@ -273,6 +290,8 @@ class Run:
         self.moves = lines[last + 1:]
         # the items whose move started but did not finish (a failed write): key -> the plan it followed
         self.unfinished, self.wrote = {}, {}
+        # the items restore started to put back (a stopped restore finishes them on its next run)
+        self.restoring = {x["key"] for x in self.moves if x.get("restoring")}
         for x in self.moves:
             if "plan" in x:
                 self.unfinished[x["key"]] = x["plan"]
@@ -522,6 +541,8 @@ def execute(run, p, b, plan):
     if plan.flag and b["flag"] is not True:
         append(MOVES, dict(entry, write="flag", before=b["flag"], wrote=True))
         paced(fc.set_flag, t.gql, b["issue"], *p.question(b["repo"]))
+        # the timeline event of this write: restore reverts the flag only while it is still the newest change
+        append(MOVES, dict(entry, flag_event=flag_event(b["issue"])))
     for field, target, now in (("Status", plan.status, b["status"]), ("Next step", plan.next_step, b["next"])):
         if target and target != name(now):
             append(MOVES, dict(entry, write=field, before=now, wrote={"id": p.options[field][target], "name": target}))
@@ -586,23 +607,34 @@ def cmd_remove(run):
 # diff and restore
 
 def written(run):
-    """What move wrote last per (key, field): Status and Next step as {id, name}, flag True; and per key the triage
-    record writes as (comment, the body before the first, the body of the last)."""
-    out, records = {}, {}
+    """What move wrote last per (key, field): Status and Next step as {id, name}, flag True; per key the triage
+    record writes as (comment, the body before the first, the body of the last); and per key the timeline event of its
+    flag write (None when move stopped before reading it)."""
+    out, records, events = {}, {}, {}
     for x in run.moves:
         if x.get("write") == "record":
             before = records[x["key"]][1] if x["key"] in records else x["before"]
             records[x["key"]] = (x["comment"], before, x["wrote"])
         elif x.get("write"):
             out[(x["key"], x["write"])] = x["wrote"]
-    return out, records
+            if x["write"] == "flag":
+                events[x["key"]] = None
+        elif "flag_event" in x:
+            events[x["key"]] = x["flag_event"]
+    return out, records, events
+
+
+def flag_by_migration(events, key, b):
+    """Whether the item's flag is the one move set: it is set, and its newest change in the timeline is the event of
+    move's write (a flag cleared and set again since, by hand or by a step's park, is not)."""
+    return b["flag"] is True and events.get(key) is not None and flag_event(b["issue"]) == events[key]
 
 
 def cmd_diff(run):
     snap = load_snapshot()
     if snap is None:
         raise Refused(f"no snapshot in {DIR}")
-    wrote, _ = written(run)
+    wrote, _, events = written(run)
     rows, problems = [], 0
     for sp in snap["projects"]:
         p = run.project(sp["owner"], sp["number"])
@@ -637,7 +669,7 @@ def cmd_diff(run):
                     kind = "not by the migration"
                 rows.append((key, field, name(a) or "none", name(c) or "none", kind))
             if s["flag"] != b["flag"]:
-                kind = ("move" if b["flag"] and wrote.get((key, "flag")) else
+                kind = ("move" if (key, "flag") in wrote and flag_by_migration(events, key, b) else
                         "changed after the move" if (key, "flag") in wrote else "not by the migration")
                 rows.append((key, "flag", str(s["flag"]), str(b["flag"]), kind))
     run.say("| Item | Field | Snapshot | Now | Change |")
@@ -674,11 +706,49 @@ def restored_options(p, field, snap_options):
     return wanted + [c for c in current if c["id"] not in ids and c["name"] not in names], notes
 
 
+def restore_item(run, s, b, wrote, records, events):
+    """The rollback of one item, as a unit: (the writes that put it back, why it is listed instead, the changes since
+    the snapshot that are not the migration's). The migration's writes (Status, Next step, the flag, the triage record)
+    are put back together and only while every one of them still holds what move wrote, so a rollback never undoes a
+    Reject or a question the owner or a step settled since; a write a stopped restore already put back counts as held.
+    The other changes are listed one by one and left as they are."""
+    key, back = s["key"], s["key"] in run.restoring
+    writes, changed, others = [], [], []
+    for field, k in (("Status", "status"), ("Next step", "next")):
+        a, c = s[k], b[k]
+        same = (a or {}).get("id") == (c or {}).get("id")
+        if (key, field) in wrote:
+            if by_migration(wrote, key, field, c):
+                writes.append((field, c, a))
+            elif not (back and same):
+                changed.append(f"{field} is {name(c) or 'none'}, not {wrote[(key, field)]['name']} as the move wrote it")
+        elif not same:
+            others.append((field, f"{key}: {field} is {name(c) or 'none'} (snapshot: {name(a) or 'none'}), changed "
+                                  "since the snapshot and not by the migration"))
+    if (key, "flag") in wrote:
+        if flag_by_migration(events, key, b):
+            writes.append(("flag",))
+        elif not (back and b["flag"] == s["flag"]):
+            changed.append("its flag was cleared or set again after the move")
+    elif s["flag"] != b["flag"]:
+        others.append(("flag", f"{key}: flag {b['flag']} (snapshot: {s['flag']}), changed since the snapshot and not "
+                               "by the migration"))
+    if key in records and b["repo"]:
+        comment, before, after = records[key]
+        issue = {"repo": b["repo"], "number": b["number"]}
+        body = next((c["body"].replace("\r\n", "\n") for c in t.issue_comments(issue) if c["id"] == comment), None)
+        if body == after:
+            writes.append(("record", issue, comment, before))
+        elif not (back and body == before):
+            changed.append("its triage record changed after the move")
+    return writes, changed, others
+
+
 def cmd_restore(run):
     snap = load_snapshot()
     if snap is None:
         raise Refused(f"no snapshot in {DIR}")
-    wrote, records = written(run)
+    wrote, records, events = written(run)
     reverted = listed = 0
 
     def leave(text):
@@ -701,43 +771,35 @@ def cmd_restore(run):
             if b is None:
                 leave(f"{key}: no longer on the board")
                 continue
-            for field, k in (("Status", "status"), ("Next step", "next")):
-                a, c = s[k], b[k]
-                if (a or {}).get("id") == (c or {}).get("id"):
-                    continue
-                if by_migration(wrote, key, field, c):
+            writes, changed, others = restore_item(run, s, b, wrote, records, events)
+            for field, text in others:
+                keep.add((b["item"], field))
+                leave(text)
+            if changed:
+                keep.update((b["item"], field) for field in FIELDS)
+                leave(f"{key}: {'; '.join(changed)}: none of the migration's writes on it is put back, check it by hand")
+                continue
+            if writes and run.apply and key not in run.restoring:
+                append(MOVES, dict(key=key, restoring=True))
+                run.restoring.add(key)
+            for w in writes:
+                reverted += 1
+                if w[0] == "flag":
+                    run.say(f"{key}: flag cleared")
+                    if run.apply:
+                        paced(fc.clear_flag, t.gql, b["issue"], p.question(b["repo"])[0])
+                elif w[0] == "record":
+                    run.say(f"{key}: triage record written back")
+                    if run.apply:
+                        paced(t.patch_comment, *w[1:])
+                else:
+                    field, c, a = w
                     run.say(f"{key}: {field} {name(c)}->{name(a) or 'none'}")
-                    reverted += 1
                     if run.apply:
                         if a:
                             paced(set_item, p, b["item"], field, a["name"])
                         else:
                             paced(clear_item, p, b["item"], field)
-                else:
-                    keep.add((b["item"], field))
-                    leave(f"{key}: {field} is {name(c) or 'none'} (snapshot: {name(a) or 'none'}), changed since the "
-                          "snapshot and not by the migration")
-            if s["flag"] != b["flag"]:
-                if b["flag"] is True and wrote.get((key, "flag")) is True:
-                    run.say(f"{key}: flag cleared")
-                    reverted += 1
-                    if run.apply:
-                        paced(fc.clear_flag, t.gql, b["issue"], p.question(b["repo"])[0])
-                else:
-                    leave(f"{key}: flag {b['flag']} (snapshot: {s['flag']}), changed since the snapshot and not by the "
-                          "migration")
-            if key in records and b["repo"]:
-                comment, before, after = records[key]
-                issue = {"repo": b["repo"], "number": b["number"]}
-                body = next((c["body"].replace("\r\n", "\n") for c in t.issue_comments(issue) if c["id"] == comment),
-                            None)
-                if body == after:
-                    run.say(f"{key}: triage record written back")
-                    reverted += 1
-                    if run.apply:
-                        paced(t.patch_comment, issue, comment, before)
-                elif body != before:
-                    leave(f"{key}: its triage record changed after the move")
         for field, options in ADDED.items():
             for o in options:
                 if o["name"] in {x["name"] for x in sp["fields"][field]["options"]} or o["name"] not in p.options[field]:

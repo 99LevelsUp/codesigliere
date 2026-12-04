@@ -709,7 +709,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
      - It is idempotent: a second run finds nothing.
   6. `remove` drops Status Needs decision and Reject proposed, and Next step Decide, passing the whole option list with ids. It refuses while any item still holds one of them.
   7. `diff` compares the snapshot with now: every item still has a Status, and only expected changes appear. Its table goes to the owner.
-  8. `restore` carries out the runbook's rollback recipe. It reverts an item's Status, Next step, flag or record body only where the current value still equals what `rename` or `move` wrote (the move report); every other difference (a phase moved by a step, a Next step from a re-triage, the owner's own edit, a flag the new script set) is listed in the restore report for the owner and not overwritten.
+  8. `restore` carries out the runbook's rollback recipe. It treats an item as one unit: it reverts the item's Status, Next step, flag and record body only while every value `move` wrote on it still holds (the move report; the flag while its newest change in the issue's timeline is the move's own write), and otherwise lists the whole item for a manual check and touches nothing on it (owner's decision on the code review of PR1, 04.12.2026); every other difference (a phase moved by a step, a Next step from a re-triage, the owner's own edit, a flag the new script set) is listed in the restore report for the owner and not overwritten.
   9. Pace: one mutation per second. It stops at the first failed mutation and keeps the report so far.
 - **Tests that must fail first:** every subcommand against FakeGitHub.
   - `rename` keeps the ids.
@@ -1219,7 +1219,7 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
      - clears the flags the migration set;
      - writes back the triage record bodies saved in the snapshot.
   3. Open a revert PR; the owner merges it; run `tools/deploy.sh`; resume.
-  - `restore` reverts only what `rename` and `move` wrote and is still unchanged; everything changed since is listed for the owner (U9 step 8), so a late rollback does not undo the re-triages, steps or his own edits.
+  - `restore` reverts only what `rename` and `move` wrote and is still unchanged, an item as one unit (all of its move writes still in place, or nothing of it); everything changed since is listed for the owner (U9 step 8), so a late rollback does not undo the re-triages, steps or his own edits, nor bring back a Reject or a question he settled.
   - Records that the new script wrote after step 6 keep their trailing `## Decision` block. The old script does not read it, so it is harmless.
 
 ---
