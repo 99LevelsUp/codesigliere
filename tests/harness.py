@@ -25,9 +25,18 @@ from urllib.parse import unquote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "issue-triage.py")
+CONTRACT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "flow_contract.py")
 
 # every path constant of the script; a new one must be added here (a test scans for forgotten ones)
 PATHS = ("HOME", "CONFIG", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG", "MODEL_STATS")
+
+# the shared park contract, registered under its import name before the script loads: the script's loader reuses a
+# registered copy, so the script and the tests share this one (the contract has no paths to redirect)
+_contract_spec = importlib.util.spec_from_file_location("flow_contract", CONTRACT)
+assert _contract_spec and _contract_spec.loader
+fc = importlib.util.module_from_spec(_contract_spec)
+sys.modules["flow_contract"] = fc
+_contract_spec.loader.exec_module(fc)
 
 _spec = importlib.util.spec_from_file_location("issue_triage", SCRIPT)
 assert _spec and _spec.loader

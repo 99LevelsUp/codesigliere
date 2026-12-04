@@ -53,11 +53,32 @@ triaged; an issue with any outside author in its thread is analysed alone.
 Hermes cron runs it as a no-agent job: stdout is delivered to the owner verbatim, so the script
 prints only what changed, issues it gave up on, and outages lasting about an hour.
 """
-import argparse, fcntl, hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, fcntl, hashlib, importlib.util, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
+
+
+def load_contract():
+    """The shared park contract, flow_contract.py next to this script: triage, the questioner and the dispatcher read
+    the owner's questions and answers through its functions (66-R8). A copy already loaded under its name is reused,
+    so a process that loads both scripts, or the tests, has one contract."""
+    module = sys.modules.get("flow_contract")
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            "flow_contract", os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow_contract.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["flow_contract"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules["flow_contract"]
+            raise
+    return module
+
+
+flow_contract = load_contract()
 
 BACKLOG, NEEDS_DECISION, REJECT_PROPOSED = "Backlog", "Needs decision", "Reject proposed"
 READY, IN_PROGRESS, DONE = "Ready", "In progress", "Done"
@@ -97,7 +118,7 @@ FLAG_LABELS = {      # flags, independent of the next step
                      "comparing them is worth it (typically architecture).",
 }
 COMMON_LABELS = {**BASE_LABELS, **FLAG_LABELS}
-TRUSTED_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")
+TRUSTED_AUTHORS = flow_contract.TRUSTED_AUTHORS
 MIN_MINUTES, MAX_MINUTES = 5, 20000
 
 MODEL, EFFORT = "haiku", "high"
@@ -155,7 +176,7 @@ DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate chec
 # GitHub and the owner's decision of 02.12.2026 (#39)
 MARK_DUPLICATES = True
 
-MARK_PREFIX = "<!-- roadmap-issue-flow:"
+MARK_PREFIX = flow_contract.MARK_PREFIX
 TRIAGE_MARK = MARK_PREFIX + "triage -->"
 CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
@@ -164,14 +185,9 @@ BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decisi
 ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
-# GitHub's duplicate marking: a comment that reads "Duplicate of #N" marks its issue as a duplicate of #N in the same
-# repository. Triage posts it bare from DUPLICATE_MARKING, the one exception to the marker rule: GitHub ignores the
-# marking behind a marker line (39-R16's test, owner's decision of 02.12.2026). A comment that reads so (any case,
-# surrounding blanks ignored), bare or behind a marker line as triage posted it before, by anyone working on the
-# repository is triage's own write: never a step record, the owner's words or a mention. The owner writing the same
-# text himself is read the same way.
-DUPLICATE_MARKING = "Duplicate of #{number}"
-DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % re.escape(MARK_PREFIX), re.I)
+# GitHub's duplicate marking, which triage posts bare (see flow_contract.py: the owner predicate never reads it as
+# his words)
+DUPLICATE_MARKING, DUPLICATE_MARKING_RE = flow_contract.DUPLICATE_MARKING, flow_contract.DUPLICATE_MARKING_RE
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
 # of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
 # owner's newest words, or the owner's instruction in a session in its record (INSTRUCTION_TRIGGER: it brings no model
@@ -389,8 +405,7 @@ def ref(key):
     return key.replace("#", "#" + ZWSP)
 
 
-def login(user):
-    return (user or {}).get("login", "ghost")
+login = flow_contract.login
 
 
 def looks_like_outage(detail):
@@ -2768,7 +2783,7 @@ def priority_instruction(issue):
 # into it and sets the field (pending_instruction(), no model). Only the owner's own account (association OWNER and
 # his login) counts, and only the whole comment exactly as the script builds it, so neither an outside comment nor a
 # body nor a comment with added words can pose as it. How the model sees relayed comments is unchanged (#100).
-RELAYED_MARK = MARK_PREFIX + "relayed -->"
+RELAYED_MARK = flow_contract.RELAYED_MARK
 PENDING_TEXT = (
     "## Priority instruction, pending\n\nThe owner's instruction in a session, relayed by an agent: this issue's "
     "Priority is {name}. The issue has no triage record of the owner's account to hold it yet, so the instruction "
@@ -3069,21 +3084,15 @@ def run_umbrellas(run):
 
 # Priority re-evaluation: change detection
 
-def is_duplicate_marking(body):
-    """Whether a comment is GitHub's duplicate marking as triage posts it (bare) or posted it before 39-R16's test
-    (behind the duplicate marker line)."""
-    return bool(DUPLICATE_MARKING_RE.fullmatch((body or "").strip()))
+is_duplicate_marking = flow_contract.is_duplicate_marking
 
 
 def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def owner_comment(c, owner):
-    """Whether a comment of a loaded issue holds the owner's own words: his login, no marker, not the duplicate
-    marking."""
-    return (c["authorAssociation"] in TRUSTED_AUTHORS and login(c["author"]) == owner
-            and not c["body"].startswith(MARK_PREFIX) and not is_duplicate_marking(c["body"]))
+# whether a comment of a loaded issue holds the owner's own words: the contract's predicate, shared with the questioner
+owner_comment = flow_contract.owner_comment
 
 
 def owner_spoke(issue):
