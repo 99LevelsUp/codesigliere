@@ -235,7 +235,7 @@ KTD7. **Settlement comes from GitHub evidence only**, through `flow_contract.set
 Timeline actors are not used: triage and the questioner act with the owner's token, so an actor cannot tell him from the automation.
 
 KTD8. **Kept decisions.** When triage's own question is settled, the script writes a line into a new `### Owner decisions kept` section of the triage record. Every later triage record carries the section forward.
-- A decline reads: "Reject declined on dd.mm.yyyy (link); not proposed again until the title or body changes (digest <12 hex>)". The digest is sha256 over the title and the body.
+- A decline reads: "Reject declined on dd.mm.yyyy (link); not proposed again until the title or body changes (digest <32 hex>)". The digest is sha256 over the title and the body.
 - An approval reads: "Outside idea approved on dd.mm.yyyy (link)".
 - The N16A guards read these lines and the newest record's block. The model sees them in its context as script-built facts.
 
