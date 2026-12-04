@@ -1,8 +1,9 @@
 """Tests of tools/deploy.sh's guards: a clean origin/main checkout, and refusing live copies that changed
-since the last deploy (a skill file, the cron script, a hand-written configuration).
+since the last deploy (a skill file, the cron script, the park contract module next to it, a hand-written
+configuration).
 
 Each test builds its own world in a temporary directory: a bare "origin", a clone holding a copy of
-deploy.sh and small stand-ins for the skill, the script and the configuration, and a Hermes home. The
+deploy.sh and small stand-ins for the skill, the script, the module and the configuration, and a Hermes home. The
 copy runs with HOME and HERMES_HOME inside that directory and a git identity in a clean environment, so
 it never sees this repository (in CI a detached merge), its real origin or ~/.hermes.
 
@@ -25,9 +26,14 @@ FILES = {
     f"{SKILL}/SKILL.md": "# skill v1\n",
     f"{SKILL}/references/flow.md": "flow v1\n",
     f"{SKILL}/scripts/issue-triage.py": "print('triage v1')\n",
+    f"{SKILL}/scripts/flow_contract.py": "CONTRACT = 1\n",
     "hermes/triage-config.json": '{"projects": []}\n',
 }
 WITHOUT_CONFIG = {rel: text for rel, text in FILES.items() if rel != "hermes/triage-config.json"}
+CONTRACT = f"{SKILL}/scripts/flow_contract.py"
+LIVE_CONTRACT = "scripts/flow_contract.py"
+# what a deploy before the park contract module installed: everything but the module
+WITHOUT_CONTRACT = {rel: text for rel, text in FILES.items() if rel != CONTRACT}
 
 
 def live_path(rel):
@@ -36,6 +42,8 @@ def live_path(rel):
         return "data/issue-triage/config.json"
     if rel.endswith("/issue-triage.py"):
         return "scripts/issue-triage.py"
+    if rel.endswith("/flow_contract.py"):
+        return LIVE_CONTRACT
     return LIVE_SKILL + rel[len(SKILL):]
 
 
@@ -128,14 +136,62 @@ class DeployTest(unittest.TestCase):
         self.write(self.hermes, STAMP, old + "\n")
         return old
 
+    def deployed_without_contract(self):
+        """The state a deploy before the park contract module left: its commit had no module and none was
+        installed."""
+        old = self.commit(WITHOUT_CONTRACT, "v1 without the module")
+        for rel, text in WITHOUT_CONTRACT.items():
+            self.write(self.hermes, live_path(rel), text)
+        self.write(self.hermes, STAMP, old + "\n")
+        return old
+
     # -- allowed --
 
     def test_first_deploy_installs_everything_and_writes_the_stamp(self):
         self.commit(FILES, "v1")
         self.assert_deployed()
         self.assert_installed(FILES)
-        # the cron script is installed under scripts/, not inside the live skill
+        # the cron script and the module are installed under scripts/, not inside the live skill
         self.assertFalse(os.path.exists(os.path.join(self.live_skill(), "scripts")))
+
+    def test_module_is_installed_as_a_real_file_next_to_the_script(self):
+        self.commit(FILES, "v1")
+        self.assert_deployed()
+        path = os.path.join(self.hermes, LIVE_CONTRACT)
+        self.assertTrue(os.path.isfile(path), "the module is not installed next to the live script")
+        self.assertFalse(os.path.islink(path))
+        self.assertEqual(self.live(LIVE_CONTRACT), FILES[CONTRACT])
+        self.assertFalse(os.path.exists(os.path.join(self.hermes, LIVE_CONTRACT + ".tmp")))
+
+        # a new version of the module reaches the live copy
+        self.commit({CONTRACT: "CONTRACT = 2  # longer\n"}, "module v2")
+        self.assert_deployed()
+        self.assertEqual(self.live(LIVE_CONTRACT), "CONTRACT = 2  # longer\n")
+
+    def test_first_deploy_after_a_commit_without_the_module_is_allowed(self):
+        """The PR1 deploy: the last deployed commit has no module and none is live."""
+        self.deployed_without_contract()
+        self.commit({CONTRACT: FILES[CONTRACT]}, "add the module")
+
+        self.assert_deployed()
+        self.assert_installed(FILES)
+
+    def test_the_module_lands_before_the_script(self):
+        """A cron run between the two moves must never load a new script without its module: on the first deploy of
+        the module (an ImportError in every round until the deploy ends) and on any later one."""
+        self.deployed_without_contract()
+        self.commit({CONTRACT: FILES[CONTRACT]}, "add the module")
+        stubs, log = self.hermes + "-stubs", self.hermes + "-mv.log"
+        os.makedirs(stubs)
+        mv = shutil.which("mv")
+        self.write(stubs, "mv", f'#!/bin/sh\nfor last; do :; done\necho "$last" >>"{log}"\nexec {mv} "$@"\n')
+        os.chmod(os.path.join(stubs, "mv"), 0o755)
+        self.env["PATH"] = stubs + os.pathsep + self.env["PATH"]
+        self.assert_deployed()
+        with open(log) as f:
+            moved = [os.path.relpath(line.strip(), self.hermes) for line in f]
+        self.assertIn(LIVE_CONTRACT, moved)
+        self.assertLess(moved.index(LIVE_CONTRACT), moved.index("scripts/issue-triage.py"))
 
     def test_stamp_without_configuration_and_no_live_configuration_is_allowed(self):
         self.deployed_without_configuration()
@@ -185,6 +241,30 @@ class DeployTest(unittest.TestCase):
 
         self.assert_refused((), DRIFT_LINE)
         self.assertEqual(self.live("scripts/issue-triage.py"), "print('patched live')\n")
+        self.assertEqual(self.stamp(), old)
+
+    def test_live_module_edited_after_a_deploy_is_refused(self):
+        self.commit(FILES, "v1")
+        self.assert_deployed()
+        old = self.stamp()
+        self.write(self.hermes, LIVE_CONTRACT, "CONTRACT = 'patched live'\n")
+        self.commit({f"{SKILL}/SKILL.md": "# skill v2\n"}, "skill v2")
+
+        self.assert_refused((), DRIFT_LINE)
+        self.assertEqual(self.live(LIVE_CONTRACT), "CONTRACT = 'patched live'\n")
+        self.assertEqual(self.live(LIVE_SKILL + "/SKILL.md"), "# skill v1\n")
+        self.assertEqual(self.stamp(), old)
+
+    def test_hand_written_live_module_is_refused(self):
+        """The last deploy installed no module, so a live one that differs from the repository's was written by
+        hand."""
+        old = self.deployed_without_contract()
+        hand = "CONTRACT = 'written by hand'\n"
+        self.write(self.hermes, LIVE_CONTRACT, hand)
+        self.commit({CONTRACT: FILES[CONTRACT]}, "add the module")
+
+        self.assert_refused((), DRIFT_LINE)
+        self.assertEqual(self.live(LIVE_CONTRACT), hand)
         self.assertEqual(self.stamp(), old)
 
     def test_dirty_checkout_is_refused(self):

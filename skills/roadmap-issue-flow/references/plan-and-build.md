@@ -1,7 +1,7 @@
 # Planning and building a complete bundle
 
 Depth for SKILL.md "Using ce-* tools" step 8. Starts when every open member of
-a bundle is Ready (analysed) and its requirements docs sit in
+a bundle is Analyzed and its requirements docs sit in
 `docs/brainstorms/` on the bundle branch.
 
 ## Plan
@@ -22,7 +22,7 @@ a bundle is Ready (analysed) and its requirements docs sit in
    rest with opus high (review report + his decision as files in the work dir).
 5. Commit `docs/plans/bundle-<n>.md` on the bundle branch, add an estimate
    row (step Plan) + ledger line + Estimate field per member, a `plan`
-   comment on the founding issue, and move members to In progress (Planned)
+   comment on the founding issue, and move members to Planned
    once the owner agrees.
 6. Live-skill drift found by the review: with the live skill locked (#108)
    there should be none; if there is, show the owner the diff and ask him

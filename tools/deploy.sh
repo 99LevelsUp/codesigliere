@@ -8,6 +8,8 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 hermes_home="${HERMES_HOME:-$HOME/.hermes}"
 skill_live="$hermes_home/skills/software-development/roadmap-issue-flow"
 script_live="$hermes_home/scripts/issue-triage.py"
+# the park contract module: a real file next to the script, which loads it from its own directory
+contract_live="$hermes_home/scripts/flow_contract.py"
 config_live="$hermes_home/data/issue-triage/config.json"
 stamp="$hermes_home/data/hermes-flow/deployed-commit"
 force=0
@@ -35,18 +37,32 @@ if [[ -f "$stamp" && $force -eq 0 ]]; then
 		cp /dev/null "$tmp/config.json"
 		config_drift=1
 	fi
+	contract_last="$tmp/skills/roadmap-issue-flow/scripts/flow_contract.py"
+	contract_drift=0
+	if [[ -f "$contract_last" ]]; then
+		cmp -s "$contract_last" "$contract_live" || contract_drift=1
+	elif [[ -e "$contract_live" ]] && ! cmp -s skills/roadmap-issue-flow/scripts/flow_contract.py "$contract_live"; then
+		# the last deploy installed no module, so a live one was written by hand
+		cp /dev/null "$contract_last"
+		contract_drift=1
+	fi
 	if ! diff -r -q -x scripts "$tmp/skills/roadmap-issue-flow" "$skill_live" >/dev/null ||
-		! cmp -s "$tmp/skills/roadmap-issue-flow/scripts/issue-triage.py" "$script_live" || ((config_drift)); then
+		! cmp -s "$tmp/skills/roadmap-issue-flow/scripts/issue-triage.py" "$script_live" ||
+		((config_drift)) || ((contract_drift)); then
 		echo "deploy: a live copy changed since $last; carry the change into the repo first:" >&2
 		diff -r -u -x scripts "$tmp/skills/roadmap-issue-flow" "$skill_live" >&2 || true
 		diff -u "$tmp/skills/roadmap-issue-flow/scripts/issue-triage.py" "$script_live" >&2 || true
 		((config_drift)) && { diff -u "$tmp/config.json" "$config_live" >&2 || true; }
+		((contract_drift)) && { diff -u "$contract_last" "$contract_live" >&2 || true; }
 		exit 1
 	fi
 fi
 
 mkdir -p "$skill_live" "$(dirname "$script_live")" "$(dirname "$config_live")" "$(dirname "$stamp")"
 rsync -a --delete --exclude scripts skills/roadmap-issue-flow/ "$skill_live/"
+# the module before the script: a cron run between the two moves must never load a new script with an old module
+install -m 0644 skills/roadmap-issue-flow/scripts/flow_contract.py "$contract_live.tmp"
+mv "$contract_live.tmp" "$contract_live"
 install -m 0644 skills/roadmap-issue-flow/scripts/issue-triage.py "$script_live.tmp"
 mv "$script_live.tmp" "$script_live"
 install -m 0644 hermes/triage-config.json "$config_live.tmp"

@@ -7,12 +7,14 @@ A project that lacks a required field or option is skipped with a notice; the ot
 
 Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
   umbrella   open issue with sub-issues, no model: Estimate = sum of its sub-issues (recursive),
-             Status = its least advanced sub-issue (Needs decision first), Priority = the most urgent
-             of its open sub-issues (kept when none has one), Next step empty. When all sub-issues
-             are done it stays In progress until the final check of the whole.
-  full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Priority (set
-             when empty, changed only for a re-evaluation trigger that fired), Next step, issue type, labels,
-             related issues, the triage comment and an estimate-history row.
+             Status = the least advanced phase of its sub-issues, Priority = the most urgent of its open
+             sub-issues (kept when none has one), Next step empty, never the flag (one set by hand is
+             cleared and reported). When all sub-issues are done it stays Planned until the final check
+             of the whole.
+  full       open leaf issue without Estimate or Next step, reopened after Done, or in Next step Triage without the
+             flag and without an open question of triage's own: Estimate, Priority (set when empty, changed only for
+             a re-evaluation trigger that fired), Next step, issue type, labels, related issues, the triage comment and
+             an estimate-history row; a Reject or an outside idea is parked (below).
   closed     closed issue whose Next step is not Done: a separate closing record (summary, outcome,
              type, related issues), Next step = Done.
   priority   open triaged leaf, not Reject, whose Priority is empty or has a re-evaluation trigger due (a
@@ -40,31 +42,66 @@ verdict rested on outside text: that marking waits for the owner. The owner's
 rejections are read from GitHub: a pair named in a record is not flagged again, and each round records the pairs
 of an issue the owner took out of Reject.
 
+Waiting for the owner is the flag, the issue field Question set to Waiting (looked up by name per repository; where it
+is missing, everything but the flag is written). Triage asks the owner two questions of its own, parked as every step
+parks (flow_contract.py): a Reject (a probable duplicate included) and an idea from an outside author, of any type.
+The triage record gets a Flag row and the script-built `## Decision` as its last section, then the flag, then Next step
+last (Reject, or Triage for an outside idea); a park whose flag or Next step write failed is finished the next round.
+Before the model's result is applied, the owner's kept decisions guard it: a declined Reject is not proposed again
+until the title or body changes, and an outside idea reaches no step without an approval whose digest matches its
+title and body. Each round, before the selection and without the model, the parks the owner answered on GitHub are
+settled (a relayed answer, his own comment, or the flag cleared by hand on a complete park): the record gets the kept
+line and its Next step row first, then the flag is cleared (or set again for the next question), then Next step,
+mostly Triage, which only scripts set and which runs one full re-triage.
+
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
 withholds the text of outside authors' candidate issues and neutralises what it posts. These rules
 are enforced by this file: milestones are never touched; Priority is filled when empty, derived on umbrellas and
 changed on a leaf only for a re-evaluation trigger that fired, never set on Reject, at most P2 for a thread with outside
 authors unless the owner's own words in it decide;
-Status is written only when empty, Backlog -> Reject proposed, Backlog -> Needs decision for an
-outside author's idea, and on umbrellas; Next step is written last because it marks an issue as
-triaged; an issue with any outside author in its thread is analysed alone.
+Status shows the phase only and is written only when empty and on umbrellas; Next step is written last because
+it marks an issue as triaged, and Triage is never the model's choice; an issue with any outside author in its thread
+is analysed alone.
 
 Hermes cron runs it as a no-agent job: stdout is delivered to the owner verbatim, so the script
 prints only what changed, issues it gave up on, and outages lasting about an hour.
 """
-import argparse, fcntl, hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, fcntl, functools, hashlib, importlib.util, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-BACKLOG, NEEDS_DECISION, REJECT_PROPOSED = "Backlog", "Needs decision", "Reject proposed"
-READY, IN_PROGRESS, DONE = "Ready", "In progress", "Done"
-# an umbrella shows its least advanced sub-issue; a pending owner decision anywhere below comes first
-UMBRELLA_RANK = {NEEDS_DECISION: 0, REJECT_PROPOSED: 0, BACKLOG: 1, READY: 2, IN_PROGRESS: 3, DONE: 4}
-RANK_STATUS = {0: NEEDS_DECISION, 1: BACKLOG, 2: READY, 3: IN_PROGRESS, 4: DONE}
-OPEN_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject")
+
+def load_contract():
+    """The shared park contract, flow_contract.py next to this script: triage, the questioner and the dispatcher read
+    the owner's questions and answers through its functions (66-R8). A copy already loaded under its name is reused,
+    so a process that loads both scripts, or the tests, has one contract."""
+    module = sys.modules.get("flow_contract")
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            "flow_contract", os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow_contract.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["flow_contract"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules["flow_contract"]
+            raise
+    return module
+
+
+flow_contract = load_contract()
+
+# Status shows the phase only; whether the owner is asked something is the flag (the issue field Question)
+BACKLOG, ANALYZED, PLANNED, DONE = "Backlog", "Analyzed", "Planned", "Done"
+# an umbrella shows the least advanced phase of its sub-issues; a Status the script does not know ranks as Backlog
+UMBRELLA_RANK = {BACKLOG: 1, ANALYZED: 2, PLANNED: 3, DONE: 4}
+RANK_STATUS = {1: BACKLOG, 2: ANALYZED, 3: PLANNED, 4: DONE}
+# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is set only by scripts
+OPEN_STEPS = ("Ideate", "Brainstorm", "Debug", "Reject")
+RETRIAGE = "Triage"
 ISSUE_TYPES = ("Bug", "Feature", "Task")
 # Priority levels, most urgent first: now, next, later, doubtful. A board option belongs to the level its name
 # starts with ("P2 next"); the script reads and writes levels, and the boards keep their names.
@@ -76,8 +113,8 @@ PRIORITY_BASES = {"owner": "the owner's words", "strategy": "the strategy", "nat
 OUTSIDE_TOP_PRIORITY = "P2"
 # project fields the script needs, with the options it writes (None: not a single-select field; Priority: one
 # option per level, checked by discover)
-REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
-                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done"), "Priority": ()}
+REQUIRED_FIELDS = {"Status": (BACKLOG, ANALYZED, PLANNED, DONE),
+                   "Estimate": None, "Next step": (*OPEN_STEPS, RETRIAGE, "Done"), "Priority": ()}
 BASE_LABELS = {
     "documentation": "the work is mainly documentation.",
     "security": "the issue concerns a security impact (a vulnerability, a hardening, secrets, permissions, untrusted "
@@ -87,9 +124,9 @@ BASE_LABELS = {
                         "the change is small and self-contained. Remove it when that no longer holds.",
 }
 # good first issue = an agent alone can solve it; never with a label that needs a human, a next step that
-# needs the owner, or a pending owner decision
+# needs the owner, or a pending owner decision (the flag)
 NEEDS_HUMAN = frozenset({"needs-brick", "needs-prototype", "needs-bakeoff", "help wanted"})
-NEEDS_HUMAN_STEPS = ("Ideate", "Decide", "Reject")
+NEEDS_HUMAN_STEPS = ("Ideate", "Reject")
 FLAG_LABELS = {      # flags, independent of the next step
     "needs-prototype": "the main open question is how something should behave, look or read, and only a throwaway "
                        "prototype tried by a human settles it (UI, displays, UX flows).",
@@ -97,7 +134,7 @@ FLAG_LABELS = {      # flags, independent of the next step
                      "comparing them is worth it (typically architecture).",
 }
 COMMON_LABELS = {**BASE_LABELS, **FLAG_LABELS}
-TRUSTED_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")
+TRUSTED_AUTHORS = flow_contract.TRUSTED_AUTHORS
 MIN_MINUTES, MAX_MINUTES = 5, 20000
 
 MODEL, EFFORT = "haiku", "high"
@@ -155,23 +192,16 @@ DUP_BACKFILL_PER_RUN = 3       # triaged issues a round gives the duplicate chec
 # GitHub and the owner's decision of 02.12.2026 (#39)
 MARK_DUPLICATES = True
 
-MARK_PREFIX = "<!-- roadmap-issue-flow:"
+MARK_PREFIX = flow_contract.MARK_PREFIX
 TRIAGE_MARK = MARK_PREFIX + "triage -->"
 CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
 BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decision and the like are other records
-# an issue with one of these Statuses has an analysis (#39); #66 renames Ready and In progress to the last two
-ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
+# an issue with one of these Statuses has an analysis (#39)
+ANALYSED_STATUSES = (ANALYZED, PLANNED)
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
-# GitHub's duplicate marking: a comment that reads "Duplicate of #N" marks its issue as a duplicate of #N in the same
-# repository. Triage posts it bare from DUPLICATE_MARKING, the one exception to the marker rule: GitHub ignores the
-# marking behind a marker line (39-R16's test, owner's decision of 02.12.2026). A comment that reads so (any case,
-# surrounding blanks ignored), bare or behind a marker line as triage posted it before, by anyone working on the
-# repository is triage's own write: never a step record, the owner's words or a mention. The owner writing the same
-# text himself is read the same way.
-DUPLICATE_MARKING = "Duplicate of #{number}"
-DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % re.escape(MARK_PREFIX), re.I)
+DUPLICATE_MARKING, DUPLICATE_MARKING_RE = flow_contract.DUPLICATE_MARKING, flow_contract.DUPLICATE_MARKING_RE
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
 # of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
 # owner's newest words, or the owner's instruction in a session in its record (INSTRUCTION_TRIGGER: it brings no model
@@ -217,6 +247,7 @@ class Project:
         self.owner, self.number, self.repos = owner, number, repos
         self.id, self.fields, self.options, self.types = None, {}, {}, {}
         self.priorities = {}    # level -> the board's option name (discover)
+        self.questions = {}     # repository -> (field id, option id) of the flag, None without the field (discover)
 
     def __repr__(self):
         return f"{self.owner}/projects/{self.number}"
@@ -235,6 +266,11 @@ class Project:
     def labels(self, repo):
         """Labels triage may set in repo, with what each means."""
         return {**COMMON_LABELS, **self.repos[repo].get("labels", {})}
+
+    def question(self, repo):
+        """(field id, option id) of the flag, the issue field Question and its option Waiting, in repo; None where
+        the repository lacks either (69-R3: triage then writes everything but the flag there)."""
+        return self.questions.get(repo)
 
 
 PROJECTS = []           # the configured projects that discovery accepted
@@ -284,6 +320,27 @@ DISCOVER_Q = ("query($owner:String!,$n:Int!){repositoryOwner(login:$owner){"
               f"... on Organization{{projectV2(number:$n){{{_PROJECT_SEL}}}}}}}}}")
 TYPES_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  issueTypes(first:25){nodes{id name}}}}"""
+# the repository's issue fields, for the flag (69-R3), verified live on 04.12.2026: IssueFieldCommon has no id, so
+# only the single select (the flag's field) carries one
+ISSUE_FIELDS_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
+ issueFields(first:50){nodes{... on IssueFieldCommon{name} ... on IssueFieldSingleSelect{id options{id name}}}}}}"""
+
+
+def question_ids(nodes):
+    """(field id, option id) of the flag among a repository's issue fields, both found by name, or None. Only a single
+    select carries an id in ISSUE_FIELDS_Q's answer, so a flag field of another type gives None."""
+    for node in nodes:
+        if (node or {}).get("name") == flow_contract.FLAG_FIELD:
+            option = next((o.get("id") for o in node.get("options") or ()
+                           if (o or {}).get("name") == flow_contract.FLAG_OPTION), None)
+            return (node["id"], option) if node.get("id") and option else None
+    return None
+
+
+def repo_question(owner, repo):
+    """question_ids of a repository, read from GitHub (ISSUE_FIELDS_Q)."""
+    fields = lookup(f"{owner}/{repo}", ISSUE_FIELDS_Q, owner=owner, repo=repo).get("repository")
+    return question_ids(((fields or {}).get("issueFields") or {}).get("nodes") or ())
 
 
 def lookup(what, query, **variables):
@@ -338,6 +395,8 @@ def discover(project):
         if project.types and any(project.types[t] != types[t] for t in ISSUE_TYPES):
             raise ConfigError(f"{project}: the repositories have different issue types")
         project.types = types
+        # a missing flag field is not a configuration error: the repository runs without the flag (69-R3)
+        project.questions[name] = repo_question(project.owner, name)
 
 
 def use_projects(projects):
@@ -389,8 +448,7 @@ def ref(key):
     return key.replace("#", "#" + ZWSP)
 
 
-def login(user):
-    return (user or {}).get("login", "ghost")
+login = flow_contract.login
 
 
 def looks_like_outage(detail):
@@ -444,19 +502,21 @@ LIST_Q = """query($owner:String!,$repo:String!,$after:String){repository(owner:$
   nodes{number title state stateReason authorAssociation updatedAt milestone{title}
    comments(last:%d){nodes{updatedAt}}
    timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
+   %s
    subIssues(first:100){totalCount nodes{number repository{nameWithOwner}}}
-   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % (STAMP_COMMENTS, FIELDS)
+   projectItems(first:20){nodes{id project{id} %s}}}}}}""" % (STAMP_COMMENTS, flow_contract.FIELD_VALUES, FIELDS)
 
 ISSUE_Q = """query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){issue(number:$n){
  id number title body state stateReason closedAt updatedAt authorAssociation author{login} issueType{name}
  milestone{title}
  labels(first:50){nodes{name}}
  timelineItems(itemTypes:[REOPENED_EVENT]){totalCount}
+ %s
  parent{number title repository{nameWithOwner} %%s}
  subIssues(first:100){totalCount nodes{number title state repository{nameWithOwner}}}
  relatesTo(first:100){totalCount nodes{number repository{nameWithOwner}}}
- comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt body}}
- projectItems(first:20){nodes{id project{id} %s}}}}}""" % FIELDS
+ comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt lastEditedAt url body}}
+ projectItems(first:20){nodes{id project{id} %s}}}}}""" % (flow_contract.FIELD_VALUES, FIELDS)
 ISSUE_Q_FULL = ISSUE_Q % ("subIssues(first:100){nodes{id number title state body authorAssociation "
                           "repository{nameWithOwner}}}")
 ISSUE_Q_LEAN = ISSUE_Q % ""
@@ -475,6 +535,12 @@ def project_fields(nodes, project):
                 product=(item.get("product") or {}).get("name"))
 
 
+def read_flag(node, repo):
+    """The flag of an issue node read with FIELD_VALUES (69-R2): True or False, None where repo has no field Question,
+    so an empty value there never reads as a flag cleared by hand (69-R3)."""
+    return flow_contract.flag_value(node) if proj(repo).question(repo) else None
+
+
 def wanted_mode(s, state):
     """What this run should do with an issue summary (from list_index or load_issue), or None."""
     if not s["open"]:
@@ -487,6 +553,13 @@ def wanted_mode(s, state):
     if s["next_step"] == "Done":
         return "full" if s["reopened"] else None      # Done on an open issue without a reopen: owner's call
     if not s["estimate"] or not s["next_step"]:
+        return "full"
+    if s["next_step"] not in REQUIRED_FIELDS["Next step"]:
+        return None         # an old option (Decide, between the migration's rename and move): no model call, no write
+    # Triage is the script's own Next step (only scripts set it); without the flag and with no park of triage's own
+    # waiting, the owner has answered (or a step returned the issue), so the full re-triage sets a real Next step
+    if s["next_step"] == RETRIAGE and not s.get("flag") and not any(
+            s["key"] in state.get(k, {}) for k in ("park_pending", "parks_unflagged")):
         return "full"
     return "relations" if s["key"] not in state["relations_checked"] else None
 
@@ -520,7 +593,7 @@ def list_index():
                                   reopened=n["timelineItems"]["totalCount"] > 0,
                                   subs=[k for k in map(node_key, n["subIssues"]["nodes"]) if k],
                                   subs_total=n["subIssues"]["totalCount"], seen=stamp(n),
-                                  milestone=(n["milestone"] or {}).get("title"),
+                                  milestone=(n["milestone"] or {}).get("title"), flag=read_flag(n, repo),
                                   **project_fields(n["projectItems"]["nodes"], project))
             if not d["pageInfo"]["hasNextPage"]:
                 break
@@ -545,7 +618,7 @@ def load_issue(repo, number, lean=False):
                 subs=n["subIssues"]["nodes"], subs_total=n["subIssues"]["totalCount"], comments=comments,
                 related={k for k in map(node_key, n["relatesTo"]["nodes"]) if k},
                 related_complete=n["relatesTo"]["totalCount"] <= len(n["relatesTo"]["nodes"]),
-                **project_fields(n["projectItems"]["nodes"], project))
+                flag=read_flag(n, repo), **project_fields(n["projectItems"]["nodes"], project))
 
 
 def refresh_mirrors():
@@ -725,9 +798,21 @@ def defang(text):
     return str(text or "").replace("=====", "= = =")
 
 
-def describe_comment(c):
+# a relayed comment of the owner's account (#100): his decision (100-R1), trusted only in the script-built skeleton and
+# labelled as unverified without it (still his decision); like every step record it is never his urgency words for
+# Priority, so the label names it the way priority_rules() excludes it (100-R2)
+RELAYED_DECISION = ("an earlier automated step that relays the owner's answer (the owner's relayed decision ({form}); "
+                    "never his urgency words for Priority)")
+
+
+def describe_comment(c, owner):
+    """The line that opens a comment in the context file; owner is the project's owner, whose account alone makes a
+    relayed comment his decision."""
     if c["authorAssociation"] in TRUSTED_AUTHORS and is_duplicate_marking(c["body"]):
         who = "the duplicate marking triage posts (script-built, not the owner's words)"
+    elif c["body"].startswith(RELAYED_MARK) and flow_contract.by_owner(c, owner):
+        form = "trusted" if flow_contract.parse_relayed(c["body"]) else "unverified form"
+        who = RELAYED_DECISION.format(form=form)
     elif c["body"].startswith(MARK_PREFIX):
         who = "an earlier automated step of the roadmap flow (model output, untrusted, not the owner's words)"
     else:
@@ -755,7 +840,7 @@ def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
     fence before the candidates; without them the file is as before."""
     gitlog = run(["git", "-C", os.path.join(MIRRORS, issue["repo"]), "log", "--oneline", "-n", "60",
                   "--extended-regexp", f"--grep=#{issue['number']}([^0-9]|$)"])
-    comments = "\n\n".join(describe_comment(c) for c in issue["comments"]) or "(no comments)"
+    comments = "\n\n".join(describe_comment(c, proj(issue).owner) for c in issue["comments"]) or "(no comments)"
     subs = "\n".join(f"- {node_key(s) or 'elsewhere'} [{s['state']}] {defang(s['title'])}"
                      for s in issue["subs"]) or "(none)"
     parent = (f"{node_key(issue['parent']) or 'elsewhere'} {defang(issue['parent']['title'])}"
@@ -773,6 +858,8 @@ def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
     state = "open" if issue["open"] else f"closed ({issue['reason']}, {str(issue['closed_at'])[:10]})"
     fired = "".join(f"\n- {k}: {what}" for k, what in (triggers or {}).items()
                     if k != INSTRUCTION_TRIGGER) or " none"         # that one needs no model (held_priority)
+    record = owner_record(issue)       # his kept decisions, script-built lines of his account's record
+    kept = "".join(f"\n{x}" for x in flow_contract.kept_lines(record and record["body"])) or " none"
     begin, end = fence()
     text = f"""# {issue['key']}
 State: {state}; author: {issue['author']}; thread: {source}
@@ -783,6 +870,7 @@ Parent issue: {parent}
 Sub-issues:
 {subs}
 Already linked as related: {', '.join(sorted(issue['related'])) or 'none'}
+Owner decisions kept (the script applies them to your result):{kept}
 
 Commits mentioning #{issue['number']} in {issue['repo']}:
 {gitlog.strip() or '(none)'}
@@ -828,8 +916,7 @@ def rules(project):
 
 Next step (exactly one per issue):
 - Ideate: the issue covers MORE THAN ONE separate problem, or names only an area/goal without a concrete behaviour. Ideation will split it into separate problems, one sub-issue per problem (with order and dependencies); the issue itself becomes an umbrella.
-- Brainstorm: ONE concrete problem whose scope, boundaries, success criteria or details still need clarifying; a detailed analysis turns it into an unambiguous spec. Also when the spec is already clear: the clarification is then short.
-- Decide: the issue is essentially a question for the owner: a choice between named options, or whether to adopt an external technology/approach. The stage prepares the decision: the options and a recommendation for the owner.
+- Brainstorm: ONE concrete problem whose scope, boundaries, success criteria or details still need clarifying; a detailed analysis turns it into an unambiguous spec. Also when the spec is already clear: the clarification is then short. Also when the issue is essentially a question for the owner (a choice between named options, or whether to adopt an external technology/approach): the stage compares the options, prepares a recommendation and asks the owner.
 - Debug: something that exists behaves wrongly; a root-cause diagnosis comes first.
 - Reject: recommend closing as "not planned" - {"" if DUPLICATE_CHECK else "a duplicate of another open issue, "}already done, obsolete, contrary to the recorded strategy or decisions (STRATEGY.md, REQUIREMENTS.md, owner's comments), not actionable, not actually a bug, or spam. The owner decides; give the reason and the evidence.
 Flags, independent of the next step, as labels (only when clearly needed):
@@ -1188,8 +1275,8 @@ def related_section(issue, earlier, linked, run, force=None, asked=None):
                          {**fill, **(force or {})})
 
 
-OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits in Needs decision for the owner to approve it "
-                     "(or close it) before any further work.**")
+OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits for the owner's approval (the flag Question; the question "
+                     "is at the end of this record) before any further work.**")
 
 
 def header(kind, trusted, note=""):
@@ -1210,10 +1297,14 @@ def finish_body(parts):
     return body[:60000]
 
 
-def render_full(issue, r, labels_now, changes, related, note, priority_rows=(), dup=""):
+def render_full(issue, r, labels_now, changes, related, note, priority_rows=(), dup="", *, flag_row="", kept=(),
+                block=""):
+    """The triage record. flag_row: the Flag row of a park (69-R8); kept: the owner's kept decisions, script-built
+    lines; block: the park's rendered `## Decision`, the record's last section, after the cap so that a long record
+    never cuts it."""
     alts = bullets([f"**{neutralise(a['option'], 80)}**: {neutralise(a['why_not'], 600)}"
                     for a in r["alternatives"][:10]])
-    return finish_body(header("Triage", issue["trusted"], note) + ([DUP_HEADING, dup] if dup else []) + [
+    body = finish_body(header("Triage", issue["trusted"], note) + ([DUP_HEADING, dup] if dup else []) + [
         "### Summary", neutralise(r["summary"]),
         "### Current state in the repository", neutralise(r["current_state"], 4000),
         "### Decisions already recorded (as read by the model; check them in the issue)",
@@ -1223,7 +1314,9 @@ def render_full(issue, r, labels_now, changes, related, note, priority_rows=(), 
                    f"| Next step | **{r['next_step']}** | {cell(r['next_step_reason'])} |",
                    f"| Estimate | {r['minutes']} min | {cell(r['estimate_basis'])} |", *priority_rows,
                    f"| Type | {r['type']} | {cell(r['type_reason'])} |",
-                   f"| Labels | {', '.join(labels_now) or 'none'} | {cell(r['labels_reason'])} |"]),
+                   f"| Labels | {', '.join(labels_now) or 'none'} | {cell(r['labels_reason'])} |",
+                   *([flag_row] if flag_row else [])]),
+        *([flow_contract.KEPT_HEADING, "\n".join(kept)] if kept else []),
         "### Label contradictions (reported only; the owner decides)",
         bullets(label_contradictions(labels_now, r["type"], r["next_step"])),
         "### Alternatives", alts,
@@ -1232,6 +1325,7 @@ def render_full(issue, r, labels_now, changes, related, note, priority_rows=(), 
         "### Evidence looked at", bullets(neutralise_list(r["evidence"], 40)),
         "### Open questions for the next step", bullets(neutralise_list(r["open_questions"])),
         f"<sub>Changes made: {'; '.join(changes)}</sub>"])
+    return f"{body}\n\n{block}" if block else body
 
 
 def render_closed(issue, r, changes, related):
@@ -1462,13 +1556,13 @@ def link_related(issue, picks, run, changes):
 
 
 def plan_labels(issue, r, decision_pending=False):
-    """Labels to add and remove. decision_pending: the issue waits for the owner (e.g. an outside idea)."""
+    """Labels to add and remove. decision_pending: the issue waits for the owner (e.g. an outside idea); so does one
+    that carries the flag."""
     allowed = proj(issue).labels(issue["repo"])
     add = {l for l in r["labels_add"] if l in allowed} - set(issue["labels"])
     rem = {l for l in r["labels_remove"] if l in allowed} & set(issue["labels"])
     after = (set(issue["labels"]) | add) - rem
-    if (decision_pending or issue["status"] in (NEEDS_DECISION, REJECT_PROPOSED)
-            or r["next_step"] in NEEDS_HUMAN_STEPS or after & NEEDS_HUMAN):
+    if decision_pending or issue["flag"] or r["next_step"] in NEEDS_HUMAN_STEPS or after & NEEDS_HUMAN:
         add.discard("good first issue")
         if "good first issue" in issue["labels"]:
             rem.add("good first issue")
@@ -1496,8 +1590,6 @@ def label_contradictions(labels, issue_type, next_step):
     for label in ("duplicate", "invalid", "wontfix"):
         if label in labels and next_step != "Reject":
             found.append(f"label {label}, but the next step is {next_step}, not Reject")
-    if "question" in labels and next_step != "Decide":
-        found.append(f"label question, but the next step is {next_step}, not Decide")
     return found
 
 
@@ -1535,6 +1627,31 @@ def set_status(issue, status, dry, changes, why=""):
     issue["status"] = status
 
 
+def set_flag(issue, dry, changes, why=""):
+    """Sets the flag, the issue field Question to Waiting (69-R2), through the contract's mutation; Status and Next step
+    stay. False, writing nothing, where the repository has no field (69-R3: the caller's record says the flag is not
+    set); a dry run only plans the write."""
+    return _write_flag(issue, True, dry, changes, why)
+
+
+def clear_flag(issue, dry, changes, why=""):
+    return _write_flag(issue, False, dry, changes, why)
+
+
+def _write_flag(issue, on, dry, changes, why):
+    ids = proj(issue).question(issue["repo"])
+    if not ids:
+        return False
+    if not dry:
+        if on:
+            flow_contract.set_flag(gql, issue["id"], *ids)
+        else:
+            flow_contract.clear_flag(gql, issue["id"], ids[0])
+    changes.append(f"flag {'set' if on else 'cleared'}{why}")
+    issue["flag"] = on
+    return True
+
+
 def ensure_item(issue, dry, empty_status, changes):
     if not issue["item"]:
         if not dry:
@@ -1570,9 +1687,10 @@ def write_ledger(rec, changes):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def publish(issue, mark, body, rec, changes, run, final_fields, after_comment=None):
-    """Comment, then after_comment() if given (it may add to changes), ledger, then the selection fields; Next step
-    must be the last of them. A dry run saves the preview and still calls after_comment, which plans its writes."""
+def publish(issue, mark, body, rec, changes, run, final_fields, after_comment=None, before_last=None):
+    """Comment, then after_comment() if given (it may add to changes), ledger, then the selection fields; Next step must
+    be the last of them, and before_last() (the flag of a park) comes right before it, so a park is complete only once
+    Next step is written. A dry run saves the preview and still calls after_comment, which plans its writes."""
     if run.dry:
         save_dry(issue, body)
         if after_comment:
@@ -1584,7 +1702,9 @@ def publish(issue, mark, body, rec, changes, run, final_fields, after_comment=No
     if after_comment:
         after_comment()
     write_ledger(rec, changes)
-    for field, value in final_fields:
+    for i, (field, value) in enumerate(final_fields):
+        if before_last and i == len(final_fields) - 1:
+            before_last()
         set_field(issue, field, **value)
     return changes
 
@@ -1639,10 +1759,25 @@ def dup_named(body):
     return named
 
 
-def left_reject(s):
-    """Whether the owner took an issue out of Reject: open, no longer Reject proposed, and a Next step other than
-    Reject. An empty Next step (a reset, a re-scope by a brainstorm) never is."""
-    return s["open"] and s["status"] != REJECT_PROPOSED and s["next_step"] not in (None, "Reject")
+def left_reject(issue, view, state):
+    """Whether the owner took a loaded open issue out of the Reject of its newest triage record (view, park_view),
+    on his evidence only: he set a Next step other than Reject himself while the record's row still says Reject
+    (triage and the questioner write that row before Next step when they settle), or he declined the Reject question
+    for the current title and body, by a relayed answer or by clearing its flag by hand. An empty Next step (a
+    reset), his own comment (the re-triage reads it), triage's own drop and a write of the script still pending never
+    are."""
+    key = issue["key"]
+    if not issue["open"] or key in state["dup_pending"] or key in state.get("park_pending", {}):
+        return False
+    if record_step(view.body) == "Reject" and issue["next_step"] not in (None, "Reject"):
+        return True
+    s = view.settled
+    if not (view.kind == "reject" and s and view.asked == flow_contract.text_digest(issue["title"], issue["body"])):
+        return False
+    if s.state == flow_contract.ANSWERED:
+        return s.letters.get(1) == flow_contract.REJECT_DECLINE
+    return (s.state == flow_contract.HAND_CLEARED
+            and flow_contract.newest_step_record(issue["comments"], proj(issue).owner) is view.record)
 
 
 def rejected_line(key, index, why):
@@ -1652,18 +1787,21 @@ def rejected_line(key, index, why):
     return f"- {head}: {why}"
 
 
-def own_rejections(record, issue, index):
+def own_rejections(record, issue, run):
     """The pairs that the owner rejected in the issue's own triage record, by key, each with the line that the next
-    record keeps: a line under DUP_REJECTED word for word, and a pair that flagged the issue once its fields show that
-    the owner took it out of Reject. GitHub is their memory, so a lost state.json loses none of them."""
-    out, left = {}, left_reject(issue)
-    for label, lines in dup_groups(record):
+    record keeps: a line under DUP_REJECTED word for word, and a pair that flagged the issue once the owner took it out
+    of Reject (left_reject). GitHub is their memory, so a lost state.json loses none of them."""
+    groups = dup_groups(record)
+    left = any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in groups) and left_reject(
+        issue, park_view(issue, run), run.state)
+    out = {}
+    for label, lines in groups:
         for line in lines:
             key = line_key(line[2:])
             if label == DUP_REJECTED:
                 out.setdefault(key, line)
             elif label in (DUP_FLAGGED, DUP_ALSO) and left:
-                out.setdefault(key, rejected_line(key, index, TAKEN_OUT))
+                out.setdefault(key, rejected_line(key, run.index, TAKEN_OUT))
     return out
 
 
@@ -1953,7 +2091,7 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True, whole=False):
     not checked, with its other writes going on. The rejected pairs of the record are carried in any case, so no failure
     loses one."""
     check = DupCheck()
-    check.carried = own_rejections(record, issue, run.index)
+    check.carried = own_rejections(record, issue, run)
     try:
         if run.check_down:
             raise Outage(CHECK_DOWN)
@@ -2070,6 +2208,18 @@ def next_row(body):
     return m and NEXT_ROW_RE.search(body, m.start(1), m.end(1))
 
 
+def record_step(body):
+    """The Next step of a record's Next step row, or None."""
+    row = next_row(body)
+    return row[1] if row else None
+
+
+def split_question(body):
+    """(head, block): a record's body before its script-built `## Decision` block, and that block ("" without one)."""
+    cut = body.rfind("\n\n" + flow_contract.DECISION_HEADING + "\n")
+    return (body[:cut], body[cut:]) if cut >= 0 else (body, "")
+
+
 def flaggable(body):
     """Whether a triage record can take a flag in place: it has its summary, its Next step row and its alternatives,
     and no pair flags its issue yet."""
@@ -2107,17 +2257,22 @@ def with_related_lines(body, lines):
 def flag_in_record(pairs, run):
     """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen one)
     in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says Reject,
-    its old Next step and reason become the first alternative, its related line for each original is script-built. Then,
-    as in full mode: the links, Status Backlog -> Reject proposed, the record, the duplicate marking (mark_or_hold), the
-    ledger, and Next step Reject last (finish_flag; an entry saved in state's dup_pending before the record lets
-    finish_flags complete them in a later round when one fails); Priority is left as it is. A closed issue, an umbrella,
-    one off the board or one without a record that can take the flag is left alone. Returns its report line, or None."""
+    its old Next step and reason become the first alternative, its related line for each original is script-built, and
+    it parks the Reject as full mode does: the Flag row, and the script-built Reject question as its last section. Then,
+    as in full mode: the links, the record, the duplicate marking (mark_or_hold), the ledger, the flag, and Next step
+    Reject last (finish_flag; an entry saved in state's dup_pending before the record lets finish_flags complete them
+    in a later round when one fails); Priority is left as it is. A closed issue, an umbrella, one off the board, one
+    without a record that can take the flag, and one that waits for the owner (its flag is set, its record holds a
+    question, or a park of it is half written) are left alone. Returns its report line, or None."""
     key = pairs[0]["duplicate"]["key"]
     repo, _, n = key.partition("#")
     s = load_issue(repo, int(n), lean=True)
     found = find_comment(s, TRIAGE_MARK)
     if not (s["open"] and not s["subs_total"] and s["item"] and found and flaggable(found[1])):
         log(f"{key}: a probable duplicate left alone: its record cannot take the flag")
+        return None
+    if s["flag"] or key in run.state["park_pending"] or flow_contract.parse_decision(found[1]) != (None, []):
+        log(f"{key}: a probable duplicate left alone: it waits for the owner")
         return None
     body = with_dup_block(found[1], flag_groups(pairs, key) + dup_groups(found[1]))
     row = next_row(body)
@@ -2126,19 +2281,24 @@ def flag_in_record(pairs, run):
     alternative = f"- **{row.group(1)} (the step before the flag; {ALTERNATIVE_NOTE})**: {row.group(2)}"
     body = ALTERNATIVES_RE.sub(lambda m: m.group(1) + alternative + (
         "" if m.group(2) == bullets([]) else "\n" + m.group(2)) + m.group(3), body, count=1)
-    body = finish_body([with_related_lines(body, {
-        p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs})])
+    body = with_related_lines(body, {
+        p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs})
+    table = DECISIONS_RE.search(body)
+    old_row = FLAG_ROW_RE.search(body, table.start(1), table.end(1))
+    flag = park_flag_row(s)
+    body = (body[:old_row.start()] + flag + body[old_row.end():] if old_row
+            else body[:table.end(1)] + flag + "\n" + body[table.end(1):])
+    body = parked(finish_body([body]) + "\n\n" + flow_contract.render_decision(PARK_BLOCKS["reject"](), utc_now()),
+                  "reject")                     # fails before any write
     changes = []
     link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
                  run, changes)
-    moved = (s["status"] or BACKLOG) == BACKLOG
-    if moved:
-        set_status(s, REJECT_PROPOSED, run.dry, changes)
-    pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])),
-                   status=s["status"], moved=moved)
+    pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])), flagged=False)
     if run.dry:
         save_dry(s, body)
         mark_or_hold(s, pairs[0], run, changes)
+        if proj(s).question(repo):
+            changes.append("flag set")
     else:
         run.state["dup_pending"][key] = pending        # saved before the record: a later failure is finished (F2)
         run.save()
@@ -2157,40 +2317,45 @@ def flag_changes(s, pending, changes):
 
 def finish_flag(s, pending, run, changes):
     """The writes of a flag after its record (flag_in_record, finish_flags): the duplicate marking or the note that it
-    waits for the owner, the ledger and Next step Reject last; then the observation cache takes the issue and the
-    pending entry goes. A failed write raises, and the pending entry stays for the next round."""
+    waits for the owner, the ledger, the flag (the pending entry then says it is set, so a flag found empty later is
+    the owner's), and Next step Reject last; then the observation cache takes the issue and the pending entry goes.
+    Without the field Question the flag follows once it exists (catch_up_flags). A failed write raises, and the pending
+    entry stays for the next round."""
     key = s["key"]
     if MARK_DUPLICATES and pending["held"]:
         changes.append(MARK_HELD[2:])
     else:
         mark_duplicate(s, pending["originals"][0], run, changes)
+    ids = proj(s).question(s["repo"])
+    if ids and not pending["flagged"] and not s["flag"]:
+        changes.append("flag set")
     write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
                       status=s["status"], next_step="Reject"), flag_changes(s, pending, changes))
-    set_field(s, "Next step", option="Reject")
+    if ids and not pending["flagged"]:
+        if not s["flag"]:
+            set_flag(s, run.dry, [])
+        pending["flagged"] = True
+        run.save()
+    if s["next_step"] != "Reject":
+        set_field(s, "Next step", option="Reject")
+    if key in run.index:     # the observation pass of this round reads the index, which holds the round's start
+        run.index[key].update(next_step="Reject", flag=s["flag"])
+    if not ids:
+        run.state["parks_unflagged"][key] = "reject"
     run.state["dup_flags"][key] = pending["originals"]
     run.state["dup_pending"].pop(key, None)
     run.save()
 
 
-def unflag_status(s, run):
-    """Status Reject proposed -> Backlog for a flag whose record was never written (N3): without it no record would
-    give a reason for the rejection, and the observation pass would never see the issue. Then the ledger and the
-    report."""
-    changes = []
-    set_status(s, BACKLOG, False, changes, " (an interrupted duplicate flag dropped: its record does not hold it)")
-    write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
-                      status=s["status"], next_step=s["next_step"]), changes)
-    run.report.append(f"{s['key']} [duplicate] {plain(s['title'])}: {'; '.join(changes)}")
-
-
 def finish_flags(run):
-    """F2: the flags whose record was written in an earlier round but whose later writes failed (state's
-    dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger and Next step
-    Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
-    original (the record write failed or the owner edited it); when its record holds no flag at all and the Status is
-    still the Reject proposed that this flag set, that Status goes back to Backlog first (unflag_status, N3). When the
-    owner changed its Status meanwhile, the observation pass takes it (dup_flags), which records a rejection. A failed
-    read or write waits for the next round; a dry run leaves the entries alone."""
+    """F2: the flags whose record was written in an earlier round but whose later writes failed (state's dup_pending),
+    finished with the issue read fresh: the marking (posted once per pair), the ledger, the flag and Next step Reject.
+    An entry goes without these writes when the issue closed or its record does not flag it with the same original (the
+    record write failed, the owner edited it, or a re-triage rewrote it, which withdraws its own open question with the
+    flag). When the owner cleared the flag it set meanwhile (his decline), the observation pass takes it (dup_flags),
+    which reads whether he rejected the pair; a change of the Status, the phase only, is no answer, and a Next step
+    already Reject still gets the flag. A failed read or write waits for the next round; a dry run leaves the entries
+    alone."""
     pending = run.state["dup_pending"]
     for key, entry in list(pending.items()) if not run.dry else ():
         repo, _, n = key.partition("#")
@@ -2200,14 +2365,11 @@ def finish_flags(run):
             flagged = [line_key(x[2:]) for label, lines in dup_groups(found and found[1]) if label == DUP_FLAGGED
                        for x in lines]
             if not (s["open"] and flagged[:1] == entry["originals"][:1]):
-                if s["open"] and not flagged and entry.get("moved") and s["next_step"] != "Reject" and \
-                        s["status"] == entry["status"] == REJECT_PROPOSED:
-                    unflag_status(s, run)
                 log(f"{key}: an interrupted flag dropped: the issue is closed or its record does not hold the flag")
                 pending.pop(key)
                 run.save()
                 continue
-            if s["status"] != entry["status"] or s["next_step"] == "Reject":
+            if entry["flagged"] and s["flag"] is False:
                 run.state["dup_flags"][key] = entry["originals"]       # the observation pass reads what happened
                 pending.pop(key)
                 run.save()
@@ -2261,22 +2423,26 @@ def observe_flags(run):
     """The observation pass over the issues the script flagged (state's dup_flags, only a cache). One the owner took
     out of Reject gets the pairs that flagged it moved under DUP_REJECTED in its record, read fresh; the report
     reminds him to undo a duplicate marking by hand where one names such an original; MODEL_STATS gets the outcome
-    of those judgements. A closed issue leaves the cache, one still in Reject or reset (an empty Next step) waits,
-    and a failed read or write waits for the next round."""
+    of those judgements. A closed issue and one whose record no longer flags it leave the cache; one still in Reject,
+    reset (an empty Next step) or not taken out by the owner (left_reject) waits, and a failed read or write waits for
+    the next round."""
     flags = run.state["dup_flags"]
     for key, originals in list(flags.items()):
         s = run.index.get(key)
         if not (s and s["open"]):
             flags.pop(key)
             continue
-        if not left_reject(s):
+        if s["next_step"] in (None, "Reject"):
             continue
         try:
             comments = issue_comments(s)
             found = newest_record(comments, TRIAGE_MARK)
             groups = dup_groups(found and found[1])
             keys = [line_key(x[2:]) for label, lines in groups if label in (DUP_FLAGGED, DUP_ALSO) for x in lines]
-            if keys:       # still flagged in the record: GitHub, not the cache, says what to record
+            if keys:       # still flagged in the record: GitHub, not the cache, says whether the owner rejected it
+                issue = load_issue(s["repo"], s["number"], lean=True)
+                if not left_reject(issue, park_view(issue, run), run.state):
+                    continue
                 kept = [g for g in groups if g[0] not in (DUP_FLAGGED, DUP_ALSO)]
                 lines = [rejected_line(k, run.index, TAKEN_OUT) for k in keys]
                 rejected = next((g for g in kept if g[0] == DUP_REJECTED), None)
@@ -2284,7 +2450,8 @@ def observe_flags(run):
                     rejected[1][:0] = lines
                 else:
                     kept.insert(0, [DUP_REJECTED, lines])
-                body = finish_body([with_dup_block(found[1], kept)])
+                head, block = split_question(found[1])                      # the question stays last
+                body = finish_body([with_dup_block(head, kept)]) + block
                 numbers = marked_numbers(comments)
                 marked = [k for k in keys if int(k.partition("#")[2]) in numbers]
                 if run.dry:
@@ -2333,6 +2500,459 @@ def dup_block(check, key):
     return "\n\n".join(parts)
 
 
+# triage's own questions (bundle #70): a Reject and an idea from an outside author park on the issue, the record with a
+# script-built `## Decision` as its last section, then the flag, then Next step last (so a crash leaves a park that the
+# next round finishes); guards keep a question the owner settled from being asked again
+PARK_STEPS = {"reject": "Reject", "outside-idea": RETRIAGE}
+PARK_BLOCKS = {"reject": flow_contract.reject_block, "outside-idea": flow_contract.outside_idea_block}
+FLAG_WAITING, FLAG_ROW_RE, flag_row = flow_contract.FLAG_WAITING, flow_contract.FLAG_ROW_RE, flow_contract.flag_row
+FLAG_WHY = "the question at the end of this record waits for the owner"
+# the digest of the title and body the question was asked about, in the Flag row: an answer counts as a kept decision
+# only for that text (an outside author may edit the body before triage reads the answer)
+ASKED_RE = re.compile(r"\(asked about the title and body with digest ([0-9a-f]{%d})\)" % flow_contract.TEXT_DIGEST_HEX)
+# a Reject the model proposes again after his decline becomes Brainstorm
+DECLINED_REASON = "the owner declined the Reject; the brainstorm analyses the issue"
+DECLINED_NOTE = "not proposed: the owner declined the Reject"
+OUTSIDE_REASON = "an idea from an outside author reaches no step without the owner's approval"  # 69-R6
+OUTSIDE_NOTE = "it applies once the owner approves the idea"
+# the Next step reasons of a settlement read from GitHub: script-built, no model text
+REASON_DECLINED = "the owner declined the Reject; a full re-triage sets the next step"
+REASON_APPROVED = "the owner approved the idea for the flow; a full re-triage sets the next step"
+REASON_COMMENT = "the owner answered the question in his own comment{}; a full re-triage reads it"
+REASON_CHANGED = "the owner answered about an earlier title or body; a full re-triage reads the issue again"
+REASON_NOT_APPROVED = ("the owner did not approve the idea from an outside author (flag cleared by hand); it reaches no "
+                       "step, and triage proposes to close it as not planned")
+REASON_NOT_APPROVED_AGAIN = ("the owner did not approve the idea again while his decline of the Reject holds; it waits "
+                             "for him to close it by hand")
+REASON_ASK_AGAIN = "the title or body changed after the owner's answer; the idea waits for his approval again"
+
+Park = namedtuple("Park", "record body kind settled kept not_set asked complete")
+# a settlement: kept lines, Next step and its row's reason (None keeps the row's), the question (None keeps the
+# record's, "" removes it, a kind asks it afresh), the Flag row (None keeps it, "" removes it), the outside-idea note
+# (None keeps it), the flag, and what happened, for the record's changes and the report
+Outcome = namedtuple("Outcome", "kept step reason question row note flag what")
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def owner_record(issue):
+    """The newest triage record of a loaded issue when the owner's account wrote it (his kept decisions and triage's
+    questions count only there), or None."""
+    records = triage_records(issue)
+    return records[-1] if records and login(records[-1]["author"]) == proj(issue).owner else None
+
+
+_unreadable_logged = set()
+
+
+def log_unreadable_times(issue):
+    """Logs once per process each comment of the owner's account whose decision stamp or relayed header names a date
+    that does not exist; the contract reads that comment as unparsable and the round goes on."""
+    owner = proj(issue).owner
+    for c in issue["comments"]:
+        where = c.get("url") or f"{issue['key']} comment of {c['createdAt']}"
+        if where not in _unreadable_logged and flow_contract.by_owner(c, owner) and flow_contract.unreadable_time(
+                c["body"]):
+            _unreadable_logged.add(where)
+            log(f"{issue['key']}: {where}: its decision stamp or relayed header names no real date; read as unparsable")
+
+
+def park_view(issue, run):
+    """What the owner's newest triage record says about triage's own question on a loaded issue: the record and its
+    body, the kind of its script-built question (None without one that parses), how that question is settled (the flag
+    counts as None where the record says it was not set: the field was missing), the kept decisions, and whether the
+    flag was not set."""
+    log_unreadable_times(issue)
+    record = owner_record(issue)
+    body = record["body"].replace("\r\n", "\n") if record else None
+    decision = flow_contract.parse_decision(body)
+    questions, errors = decision
+    kind = questions[0].get("kind") if questions and len(questions) == 1 and not errors else None
+    kind = kind if kind in PARK_STEPS else None
+    row = flag_row(body)
+    not_set = bool(row) and row[1].startswith(flow_contract.FLAG_NOT_SET)
+    asked = row and ASKED_RE.search(row[2])
+    settled = None
+    # Next step is written last, so a park is complete when the board's Next step is the record's and no write of it is
+    # pending (a duplicate flagged in place included); only then can an empty flag be the owner's hand-clear
+    complete = bool(body) and (issue["next_step"] == record_step(body)
+                               and issue["key"] not in run.state.get("park_pending", {})
+                               and issue["key"] not in run.state.get("dup_pending", {}))
+    if kind:
+        series, own = flow_contract.answers_after(record, issue["comments"], proj(issue).owner)
+        settled = flow_contract.settlement(decision, series, own, None if not_set else issue["flag"], complete)
+    return Park(record, body, kind, settled, flow_contract.kept_lines(body), not_set, asked and asked[1], complete)
+
+
+def answer_link(issue, view):
+    """The link to the owner's relayed comment that gave the answer to the question of view's record, as the contract
+    finds it, or None."""
+    return own_link(flow_contract.answer_comment(flow_contract.parse_decision(view.body), view.record,
+                                                 issue["comments"], proj(issue).owner))
+
+
+def owner_decisions(issue, view):
+    """The guards against asking a settled question again: (declined, approved, kept): whether the owner declined
+    triage's Reject and approved this outside idea for the current title and body, from the kept lines of his newest
+    triage record or from its question settled since (a relayed answer, or the flag of a parked Reject cleared by hand),
+    and the kept lines the new record carries: an approval whose digest differs marked superseded, a decision settled
+    since added once."""
+    title, text = issue["title"], issue["body"]
+    digest = flow_contract.text_digest(title, text)
+    approvals = [flow_contract.APPROVAL_RE.fullmatch(x) for x in view.kept]
+    kept = [flow_contract.supersede_approval(x) if m and m[3] != digest else x for x, m in zip(view.kept, approvals)]
+    declined = flow_contract.decline_holds(view.body, title, text)
+    approved = flow_contract.approval_holds(view.body, title, text) is True
+    # an answer since counts only for the text it was asked about: fails closed after an edit and on an old record
+    s, today = view.settled if view.asked == digest else None, today_cz()
+    if not declined and view.kind == "reject" and s:
+        link = None
+        if s.state == flow_contract.ANSWERED and s.letters.get(1) == flow_contract.REJECT_DECLINE:
+            link = answer_link(issue, view)
+        elif s.state == flow_contract.HAND_CLEARED and record_step(view.body) == "Reject":
+            link = view.record.get("url")
+        if link and flow_contract.COMMENT_LINK_RE.fullmatch(link):
+            kept.append(flow_contract.decline_line(today, link, digest))
+            declined = True
+    if (not approved and view.kind == "outside-idea" and s and s.state == flow_contract.ANSWERED
+            and s.letters.get(1) == flow_contract.OUTSIDE_APPROVE):
+        link = answer_link(issue, view)
+        if link:
+            kept.append(flow_contract.approval_line(today, link, digest))
+            approved = True
+    return declined, approved, kept
+
+
+def asked_again(view):
+    """The Flag row's note of the owner's own comment that settled the earlier question (his comment approves or
+    declines nothing, so triage asks again and cites it), or ""."""
+    c = view.settled and view.settled.state == flow_contract.OWN_COMMENT and view.settled.comment
+    if not c:
+        return ""
+    date = iso_time(c["createdAt"]).strftime("%d.%m.%Y")
+    link = own_link(c)
+    return f"; asked again after the owner's comment of {date}" + (f": {link}" if link else "")
+
+
+def own_link(c):
+    """The link to a comment when it reads as one of a GitHub issue comment, else None (never other text)."""
+    return c.get("url") if c and flow_contract.COMMENT_LINK_RE.fullmatch(c.get("url") or "") else None
+
+
+def park_flag_row(issue, again=""):
+    """The Flag row of a park asked now: the flag set by triage, or not set without the field, with the digest of the
+    title and body it asks about (an answer counts only for that text) and again, the note of the owner's comment that
+    settled the earlier question."""
+    repo = issue["repo"]
+    state = FLAG_WAITING if proj(issue).question(repo) else flow_contract.FLAG_NOT_SET + repo
+    return flag_row_text(state, f"{FLAG_WHY} (asked about the title and body with digest "
+                                f"{flow_contract.text_digest(issue['title'], issue['body'])}){again}")
+
+
+def flag_row_text(state, why):
+    """A record's Flag row (FLAG_ROW_RE reads it back)."""
+    return f"| Flag | {state} | {why} |"
+
+
+def refusal(issue, view):
+    """The owner cleared the flag of triage's own outside-idea question by hand on a complete park, so the idea is not
+    approved: (kept line, Next step, reason, the question to ask) or None. While his decline of the Reject holds for
+    this title and body, it is left in Next step Reject without a question or the flag (question None) and nothing more
+    is asked; else triage asks its Reject question."""
+    s = view.settled
+    if not (view.kind == "outside-idea" and s and s.state == flow_contract.HAND_CLEARED):
+        return None
+    title, text = issue["title"], issue["body"]
+    if flow_contract.decline_holds(view.body, title, text):
+        line = flow_contract.not_approved_again_line(today_cz(), flow_contract.text_digest(title, text))
+        return line, "Reject", REASON_NOT_APPROVED_AGAIN, None
+    return flow_contract.not_approved_line(today_cz()), "Reject", REASON_NOT_APPROVED, "reject"
+
+
+def settle(issue, view, run):
+    """What the owner's answer to triage's own question asks of the script, without the model, as an Outcome, or None.
+    Only GitHub counts: a relayed answer to the current stamp, his own comment after it, or the flag cleared by hand on
+    a complete park, and only while that record is the newest step record. A Reject answered goes to Next step Triage
+    once (its record's row is Reject only until then), a confirmed one waits for a session (75-R1); an outside idea
+    approved goes to Triage, one not approved gets the Reject question or, while the decline holds, Next step Reject
+    alone, his comment goes to Triage without an approval, an approval of an earlier text is asked again. Without a
+    question in the record, an approved idea whose title or body changed is asked again."""
+    digest = flow_contract.text_digest(issue["title"], issue["body"])
+    declined, approved, kept = owner_decisions(issue, view)
+    s, owner = view.settled, proj(issue).owner
+    if not view.kind:
+        last = [m for m in map(flow_contract.APPROVAL_RE.fullmatch, view.kept) if m][-1:]
+        if (view.body and last and not last[0][4] and last[0][3] != digest and issue["flag"] is not True
+                and issue["key"] not in run.state["park_pending"]):
+            return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
+                           row=park_flag_row(issue), note=True, flag=True,
+                           what="the title or body changed since the owner approved the idea: asked again")
+        return None
+    if not (s.state in (flow_contract.ANSWERED, flow_contract.OWN_COMMENT, flow_contract.HAND_CLEARED)
+            and view.complete and flow_contract.newest_step_record(issue["comments"], owner) is view.record):
+        return None
+    letter = s.letters.get(1) if s.state == flow_contract.ANSWERED else None
+    comment = REASON_COMMENT.format(f" ({own_link(s.comment)})" if own_link(s.comment) else "")
+    if view.kind == "reject":
+        if record_step(view.body) != "Reject" or (
+                s.state == flow_contract.ANSWERED and letter != flow_contract.REJECT_DECLINE):
+            return None
+        if s.state == flow_contract.OWN_COMMENT:
+            return Outcome(kept=kept, step=RETRIAGE, reason=comment, question=None, row=None, note=None, flag=False,
+                           what="the owner answered in his own comment")
+        reason = REASON_DECLINED if declined else REASON_CHANGED
+        return Outcome(kept=kept, step=RETRIAGE, reason=reason, question=None, row=None, note=None, flag=False,
+                       what="the owner declined the Reject")
+    if s.state == flow_contract.HAND_CLEARED:
+        line, step, reason, ask = refusal(issue, view)
+        what = "the owner did not approve the idea (flag cleared by hand)"
+        return Outcome(kept=kept + [line] * (line not in kept), step=step, reason=reason, question=ask or "",
+                       row=park_flag_row(issue) if ask else "", note=False, flag=bool(ask), what=what)
+    if s.state == flow_contract.OWN_COMMENT:
+        return Outcome(kept=kept, step=RETRIAGE, reason=None, question=None, row=None, note=None, flag=False,
+                       what="the owner answered in his own comment")
+    if letter != flow_contract.OUTSIDE_APPROVE:
+        return None
+    if approved:
+        return Outcome(kept=kept, step=RETRIAGE, reason=REASON_APPROVED, question=None, row=None, note=None,
+                       flag=False, what="the owner approved the idea")
+    return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
+                   row=park_flag_row(issue), note=True, flag=True,
+                   what="the owner approved an earlier title or body: asked again")
+
+
+def settled_body(issue, view, o):
+    """The owner's newest triage record with the settlement o worked in, in place and script-built: the kept lines
+    right after the Decisions table, its Next step and Flag rows, the outside-idea note, and the question kept, removed
+    or asked afresh with a new stamp. Fails before any write when the record is not as triage wrote it."""
+    body = view.body
+    head, block = split_question(body) if view.kind else (body, "")
+    d = DECISIONS_RE.search(head)
+    row = d and NEXT_ROW_RE.search(d[1])
+    if not row:
+        raise RuntimeError("the triage record has no Next step row")
+    reason = row[2] if o.reason is None else o.reason
+    if "|" in reason or "\n" in reason:
+        raise RuntimeError("a settlement reason does not fit a table cell")
+    table = f"{d[1][:row.start()]}| Next step | **{o.step}** | {reason} |{d[1][row.end():]}"
+    flag = FLAG_ROW_RE.search(table)
+    if o.row is not None and flag:
+        table = table[:flag.start()] + (o.row or "") + table[flag.end() + (0 if o.row else 1):]
+    elif o.row:
+        table += o.row + "\n"
+    after = head[d.end(1):]
+    old = flow_contract.KEPT_RE.match(after[1:]) if after.startswith("\n" + flow_contract.KEPT_HEADING) else None
+    after = after[1 + old.end():] if old else after
+    kept = f"\n{flow_contract.KEPT_HEADING}\n\n" + "\n".join(o.kept) + "\n" if o.kept else ""
+    head = head[:d.start(1)] + table + kept + after
+    at = head.find("\n\n### ")          # the header's paragraphs end at the first section; the note is the last one
+    if at < 0:
+        raise RuntimeError("the triage record has no sections")
+    top = head[:at]
+    has_note = top.endswith("\n\n" + OUTSIDE_IDEA_NOTE)
+    if o.note is not None and o.note != has_note:
+        top = top + "\n\n" + OUTSIDE_IDEA_NOTE if o.note else top[:-len("\n\n" + OUTSIDE_IDEA_NOTE)]
+    head = top + head[at:]
+    if SECRET_RE.search(head):
+        raise RuntimeError("the record looks like it contains a secret; not posted")
+    if o.question:
+        block = "\n\n" + flow_contract.render_decision(PARK_BLOCKS[o.question](), utc_now())
+    elif o.question == "":
+        block = ""
+    return parked(head[:60000] + block, view.kind if o.question is None else o.question or None)
+
+
+def write_settlement(issue, view, o, run):
+    """Writes a settlement in the crash-safe order: the pending entry, the record (its kept line and Next step row), the
+    ledger, the flag, then Next step last; nothing when nothing differs; a dry run saves the record it would write."""
+    key, repo = issue["key"], issue["repo"]
+    body = settled_body(issue, view, o)
+    ids = proj(issue).question(repo)
+    flip = bool(ids) and bool(issue["flag"]) != o.flag
+    changes = ([f"triage record updated: {o.what}"] if body != view.body else []) + (
+        [f"flag {'set' if o.flag else 'cleared'}"] if flip else []) + (
+        [f"Next step={o.step}"] if issue["next_step"] != o.step else [])
+    if not changes:
+        return
+    if not run.dry:
+        found = find_comment(issue, TRIAGE_MARK)
+        if not found or found[1] != view.body:
+            raise RuntimeError("the triage record changed while it was read")
+        kind = view.kind if o.question is None else o.question or None
+        run.state["park_pending"][key] = dict(kind=kind, next_step=o.step, before=issue["next_step"], flag=o.flag)
+        run.save()
+        if body != view.body:
+            run.edit_record(issue, found[0], body)
+        write_ledger(dict(ts=now_iso(), stage="settlement", repo=repo, issue=issue["number"], title=issue["title"],
+                          status=issue["status"], next_step=o.step), changes)
+        if flip:
+            (set_flag if o.flag else clear_flag)(issue, False, [])
+        if issue["next_step"] != o.step:
+            set_field(issue, "Next step", option=o.step)
+        run.state["park_pending"].pop(key)
+        if kind and o.flag and not ids:
+            run.state["parks_unflagged"][key] = kind
+        else:
+            run.state["parks_unflagged"].pop(key, None)
+        run.save()
+        if key in run.index:
+            run.index[key].update(next_step=o.step, flag=issue["flag"])
+    else:
+        save_dry(issue, body)
+    run.report.append(f"{key} [triage] {plain(issue['title'])}: {'; '.join(changes)}")
+
+
+def observe_parks(run):
+    """Each round, before the selection, the questions triage asked are settled from GitHub evidence only, without the
+    model: the issues whose stamp or flag moved since the round that remembered them, and those not remembered yet in
+    Next step Reject or Triage. A park still pending, or a failed read or write, waits for the next round: the issue is
+    then left out of this round's selection and change detection."""
+    known = run.state["priority"]["issues"]
+    for key, s in list(run.index.items()):
+        entry = known.get(key, {})
+        if not (s["open"] and not s["subs_total"] and s["repo"] in REPO_PROJECT):
+            continue
+        if ("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"]) or (
+                "print" not in entry and s["next_step"] not in ("Reject", RETRIAGE)):
+            continue
+        if time.time() > DEADLINE - MODEL_TIMEOUT_S:
+            break
+        try:
+            issue = load_issue(s["repo"], s["number"], lean=True)
+            view = park_view(issue, run)
+            if key in run.state["park_pending"]:
+                run.unsettled.add(key)
+                continue
+            o = settle(issue, view, run)
+            if o:
+                write_settlement(issue, view, o, run)
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: settling triage's own question failed: {e}")
+            run.unsettled.add(key)
+
+
+def open_question(issue, run):
+    """Triage's own question on an issue in Next step Triage still waits for the owner, so its full re-triage waits too;
+    where the flag was never set (no field Question) the park is remembered again for catch_up_flags, as after a lost
+    state.json."""
+    if issue["next_step"] != RETRIAGE:
+        return False
+    view = park_view(issue, run)
+    if not (view.kind and view.settled.state == flow_contract.OPEN):
+        return False
+    if view.not_set and not run.dry:
+        run.state["parks_unflagged"][issue["key"]] = view.kind
+    return True
+
+
+def own_alternative(r, note):
+    return dict(option=f"{r['next_step']} (triage's own choice; {note})", why_not=r["next_step_reason"])
+
+
+def parked(body, park):
+    """body, once its question reads back as the park's fixed block (66-R2): a record whose question would not parse is
+    a script error, reported before any write, and no flag is set."""
+    if flow_contract.parse_decision(body) != ((PARK_BLOCKS[park](), []) if park else (None, [])):
+        raise RuntimeError("the triage record's question does not read back as written")
+    return body
+
+
+def finish_parks(run):
+    """The parks whose record an earlier round wrote but whose flag or Next step it did not (park_pending), finished
+    with the issue read fresh and no model: the ledger, the flag, then Next step last. An entry goes without these
+    writes when the issue closed, the owner's newest triage record no longer asks that question with that Next step, or
+    the owner set Next step himself meanwhile. A failed read or write waits for the next round; a dry run leaves the
+    entries alone."""
+    pending = run.state["park_pending"]
+    for key, entry in list(pending.items()) if not run.dry else ():
+        repo, _, n = key.partition("#")
+        try:
+            issue = load_issue(repo, int(n), lean=True) if repo in REPO_PROJECT else None
+            view = issue and park_view(issue, run)
+            step = entry["next_step"]
+            if not (issue and issue["open"] and not issue["subs_total"] and view.kind == entry["kind"]
+                    and record_step(view.body) == step
+                    and issue["next_step"] in (entry["before"], step)):
+                log(f"{key}: a pending park dropped: the issue closed, its record changed or the owner set Next step")
+                pending.pop(key)
+                run.save()
+                continue
+            ids = proj(issue).question(repo)
+            target = entry.get("flag", True)       # a settlement's entry clears the flag
+            flip = bool(ids) and bool(issue["flag"]) != target
+            changes = ([f"flag {'set' if target else 'cleared'}"] if flip else []) + (
+                [f"Next step={step}"] if issue["next_step"] != step else [])
+            if changes:
+                write_ledger(dict(ts=now_iso(), stage="triage", repo=repo, issue=issue["number"], title=issue["title"],
+                                  status=issue["status"], next_step=step), changes)
+                if flip:
+                    (set_flag if target else clear_flag)(issue, False, [])
+                if issue["next_step"] != step:
+                    set_field(issue, "Next step", option=step)
+            if key in run.index:       # the selection of this round reads the index, which holds the round's start
+                run.index[key].update(next_step=step, flag=issue["flag"])
+            if not ids and entry["kind"] and target:
+                run.state["parks_unflagged"][key] = entry["kind"]
+            elif not ids:
+                run.state["parks_unflagged"].pop(key, None)
+            pending.pop(key)
+            run.save()
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: finishing a pending park failed: {e}")
+            continue
+        if changes:
+            run.report.append(f"{key} [triage] {plain(issue['title'])}: the park of an earlier round finished: "
+                              f"{'; '.join(changes)}")
+
+
+def catch_up_flags(run):
+    """A park written while its repository had no field Question gets the flag once the field exists: the flag first,
+    then the record's Flag row says it is set, so the row never reads as a flag cleared by hand. An entry goes when the
+    issue closed or the owner's newest triage record no longer holds that open question with the "not set" row; a failed
+    read or write waits for the next round; a dry run leaves the entries alone."""
+    waiting = run.state["parks_unflagged"]
+    for key, kind in list(waiting.items()) if not run.dry else ():
+        repo, _, n = key.partition("#")
+        if repo in REPO_PROJECT and not proj(repo).question(repo):
+            continue
+        try:
+            issue = load_issue(repo, int(n), lean=True) if repo in REPO_PROJECT else None
+            view = issue and park_view(issue, run)
+            if not (issue and issue["open"] and view.kind == kind and view.not_set
+                    and view.settled.state == flow_contract.OPEN):
+                log(f"{key}: a park without the flag dropped: the issue closed or its question is no longer open")
+                waiting.pop(key)
+                run.save()
+                continue
+            found = find_comment(issue, TRIAGE_MARK)
+            if not found or found[1] != view.body:
+                raise RuntimeError("the triage record changed while it was read")
+            changes = ["flag set (the field Question exists now)"] if not issue["flag"] else []
+            write_ledger(dict(ts=now_iso(), stage="flag", repo=repo, issue=issue["number"], title=issue["title"],
+                              status=issue["status"], next_step=issue["next_step"]), changes + ["Flag row updated"])
+            if not issue["flag"]:
+                set_flag(issue, False, [])
+            row = flag_row(view.body)
+            run.edit_record(issue, found[0], view.body[:row.start()] + flag_row_text(FLAG_WAITING, row[2])
+                            + view.body[row.end():])
+            if key in run.index:
+                run.index[key]["flag"] = True
+            waiting.pop(key)
+            run.save()
+        except Outage:
+            raise
+        except RuntimeError as e:
+            log(f"{key}: setting the flag of a park failed: {e}")
+            continue
+        run.report.append(f"{key} [triage] {plain(issue['title'])}: {'; '.join(changes + ['Flag row updated'])}")
+
+
 def apply_full(issue, r, cands, run, rec):
     picks = pick_related(cands, r, issue["related"])
     found = find_comment(issue, TRIAGE_MARK)
@@ -2355,21 +2975,63 @@ def apply_full(issue, r, cands, run, rec):
         rec["next_step"] = "Reject"
     picks = [x for x in picks if x[0]["key"] not in links] + [x for k, x in links.items() if k not in issue["related"]]
     force = {k: related_lines([x], ())[0] for k, x in links.items()}
-    dup = dup_block(check, issue["key"])
-    outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
-    note = OUTSIDE_IDEA_NOTE if outside_idea else ""
+    # the guards against asking a settled question again, in the script (69-R5, 69-R6): an outside idea is one by an
+    # outside account or, without a parent, one whose Source line names an outside author, of any type (an outside
+    # Bug needs the owner's approval too)
+    view = park_view(issue, run)
+    declined, approved, kept = owner_decisions(issue, view)
+    outside = not issue["author_trusted"] or (not issue["parent"] and bool(OUTSIDE_SOURCE_RE.search(issue["body"])))
+    refused = refusal(issue, view)         # his hand-clear of the outside-idea question, as the settlement reads it
+    if refused and refused[0] not in kept:
+        kept.append(refused[0])
+    park = None
+    if refused and not flagged:            # the Reject question, or Next step Reject alone while his decline holds
+        park = refused[3]
+        r = dict(r, next_step="Reject", next_step_reason=refused[2],
+                 alternatives=[own_alternative(r, OUTSIDE_NOTE), *r["alternatives"]])
+    elif outside and not approved and (r["next_step"] != "Reject" or (declined and not flagged)):
+        park = "outside-idea"                      # no step, not even Brainstorm, without his approval
+        r = dict(r, next_step=RETRIAGE, next_step_reason=OUTSIDE_REASON,
+                 alternatives=[own_alternative(r, OUTSIDE_NOTE), *r["alternatives"]])
+    elif r["next_step"] == "Reject" and declined and not flagged:   # a duplicate's Reject: the duplicate memory's
+        r = dict(r, next_step="Brainstorm", next_step_reason=DECLINED_REASON,
+                 alternatives=[own_alternative(r, DECLINED_NOTE), *r["alternatives"]])
+    elif r["next_step"] == "Reject":
+        park = "reject"
+    rec["next_step"] = r["next_step"]
+    digest, s = flow_contract.text_digest(issue["title"], issue["body"]), view.settled
+    if (view.kind == "reject" and s and s.state == flow_contract.OWN_COMMENT and r["next_step"] != "Reject"
+            and not declined and view.asked == digest and own_link(s.comment)):
+        # after the owner's own comment on triage's Reject, a re-triage that drops the Reject keeps his decline,
+        # and a pair that flagged the issue as a probable duplicate and that this check judged no duplicate counts as
+        # rejected by him; one the check could not judge is judged again later
+        kept.append(flow_contract.decline_line(today_cz(), own_link(s.comment), digest))
+        cleared = {sides(p, key)[1]["key"] for p in check.pairs if p["verdict"] and not p["verdict"]["duplicate"]}
+        for label, lines in dup_groups(view.body):
+            for k in (line_key(x[2:]) for x in lines if label in (DUP_FLAGGED, DUP_ALSO)):
+                if k in cleared:
+                    check.carried.setdefault(k, rejected_line(k, run.index, TAKEN_OUT))
+    dup = dup_block(check, key)
+    flag_ids = proj(issue).question(issue["repo"])
+    row_text = block = ""
+    if park:
+        row_text = park_flag_row(issue, asked_again(view))
+        old = (flow_contract.decision_stamp(view.body, view.record)
+               if view.kind == park and view.settled.state == flow_contract.OPEN else None)
+        block = flow_contract.render_decision(PARK_BLOCKS[park](), utc_now(), old)
+    # a re-triage that drops its own open question withdraws its flag, unless a later step's question holds it
+    withdraw = (not park and issue["flag"] and view.kind and view.settled.state == flow_contract.OPEN
+                and flow_contract.newest_step_record(issue["comments"], proj(issue).owner) is view.record)
+    note = OUTSIDE_IDEA_NOTE if park == "outside-idea" else ""
     status = issue["status"] or BACKLOG            # the Status after this run; ensure_item fills an empty one
-    if status == BACKLOG and r["next_step"] == "Reject":
-        status = REJECT_PROPOSED
-    elif status == BACKLOG and outside_idea:
-        status = NEEDS_DECISION
     priority, priority_rows, priority_change = priority_decision(issue, r, run.triggers.get(key, {}), status,
                                                                  r["next_step"], pending=True)
-    add, rem = plan_labels(issue, r, decision_pending=outside_idea)
+    add, rem = plan_labels(issue, r, decision_pending=park == "outside-idea")
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
-    render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run, force), note,
-                priority_rows, dup)                # fails before any write
+    extras = dict(flag_row=row_text, kept=kept, block=block)
+    parked(render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run, force), note,
+                       priority_rows, dup, **extras), park)     # fails before any write
     changes, dry = [], run.dry
     ensure_item(issue, dry, BACKLOG, changes)
     set_type(issue, r, dry, changes)
@@ -2377,22 +3039,42 @@ def apply_full(issue, r, cands, run, rec):
     if missing:
         changes.append(f"label missing in the repository, not added: {', '.join(missing)}")
     linked = link_related(issue, picks, run, changes)
-    if status != issue["status"]:
-        set_status(issue, status, dry, changes, " (outside idea, owner approves first)" if outside_idea else "")
     changes += [c for c in (f"Estimate={r['minutes']}", priority_change, f"Next step={r['next_step']}") if c]
     if flagged:
         also = ", ".join(ref(p["original"]["key"]) for p in flagged[1:])
         changes.append(f"probable duplicate of {ref(flagged[0]['original']['key'])}" + (f" (also {also})" if also else ""))
     changes += [f"only reported: probable duplicate pair with {ref(sides(p, key)[1]['key'])}" for p in reported]
-    body = render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run, force), note,
-                       priority_rows, dup)
+    flag_write = None
+    if park and flag_ids and not issue["flag"]:
+        changes.append("flag set")
+        flag_write = functools.partial(set_flag, issue, dry, [])
+    elif withdraw:
+        changes.append("flag cleared: triage no longer asks its question")
+        flag_write = functools.partial(clear_flag, issue, dry, [])
+    body = parked(render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run, force), note,
+                              priority_rows, dup, **extras), park)
+    pending = run.state.setdefault("park_pending", {})
     if not dry:
+        pending.pop(key, None)
+        if park:                                   # saved before the record, for finish_parks
+            pending[key] = dict(kind=park, next_step=PARK_STEPS[park], before=issue["next_step"])
+            run.save()
+        elif withdraw:                             # the same for the flag clear and Next step of a withdrawal
+            pending[key] = dict(kind=None, next_step=r["next_step"], before=issue["next_step"], flag=False)
+            run.save()
         step = "Triage" if issue["estimate"] is None else "Triage (again)"
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
     priority_field = [("Priority", {"option": priority})] if priority else []
     final = [("Estimate", {"number": r["minutes"]}), *priority_field, ("Next step", {"option": r["next_step"]})]
     marking = flagged and (lambda: mark_or_hold(issue, flagged[0], run, changes))
-    changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None)
+    changes = publish(issue, TRIAGE_MARK, body, rec, changes, run, final, marking or None, flag_write)
+    if not dry:
+        pending.pop(key, None)
+        unflagged = run.state.setdefault("parks_unflagged", {})
+        if park and not flag_ids:                  # the flag follows once the field exists (catch_up_flags)
+            unflagged[key] = park
+        else:
+            unflagged.pop(key, None)
     run.threads.pop(key, None)
     if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]
@@ -2657,7 +3339,7 @@ def apply_relations(issue, r, cands, run, rec):
     return changes
 
 
-DECISIONS_RE = re.compile(SECTION_START + r"### Decisions of this triage\n\n((?:\|[^\n]*\n)+)")
+DECISIONS_RE = flow_contract.DECISIONS_RE
 
 
 def record_with_priority(body, rows):
@@ -2767,8 +3449,9 @@ def priority_instruction(issue):
 # pending_priority_instruction(), and does not set the field. The full triage that makes the record writes the row
 # into it and sets the field (pending_instruction(), no model). Only the owner's own account (association OWNER and
 # his login) counts, and only the whole comment exactly as the script builds it, so neither an outside comment nor a
-# body nor a comment with added words can pose as it. How the model sees relayed comments is unchanged (#100).
-RELAYED_MARK = MARK_PREFIX + "relayed -->"
+# body nor a comment with added words can pose as it. The model's context labels it like any relayed comment of his
+# account without the skeleton: his decision in an unverified form, never his urgency words (describe_comment, #100).
+RELAYED_MARK = flow_contract.RELAYED_MARK
 PENDING_TEXT = (
     "## Priority instruction, pending\n\nThe owner's instruction in a session, relayed by an agent: this issue's "
     "Priority is {name}. The issue has no triage record of the owner's account to hold it yet, so the instruction "
@@ -2979,7 +3662,7 @@ def umbrella_plan(index):
                 ranks.append(UMBRELLA_RANK.get(status, UMBRELLA_RANK[BACKLOG]))
             status = RANK_STATUS[min(ranks)] if ranks else None
             if status == DONE and s["status"] != DONE:
-                status = IN_PROGRESS              # all sub-issues done: open until the final check of the whole
+                status = PLANNED                  # all sub-issues done: open until the final check of the whole
             memo[key] = (total, counted, missing, status, PRIORITIES[min(urgent)] if urgent else None)
         return memo[key]
 
@@ -3010,16 +3693,17 @@ def end_instruction(issue, priority, changes):
 
 
 def run_umbrellas(run):
-    """Umbrella mode for every open umbrella of the index whose fields differ from its sub-issues', or whose print
-    shows the owner's instruction (holds_row): the row ends in its record before any field is written, so a leaf
-    again never reads triage's umbrella write as the owner's change on the board."""
+    """Umbrella mode for every open umbrella of the index whose fields differ from its sub-issues', that carries the
+    flag (an umbrella never waits for the owner: one set by hand is cleared and reported), or whose print shows
+    the owner's instruction (holds_row): the row ends in its record before any field is written, so a leaf again never
+    reads triage's umbrella write as the owner's change on the board."""
     dry, report, notices, state = run.dry, run.report, run.notices, run.state
     for key, (est, counted, missing, status, priority) in umbrella_plan(run.index).items():
         s = run.index[key]
         new_est = est if (est or not missing) else None
         if not (s["item"] is None or (new_est is not None and new_est != s["estimate"])
                 or (status and status != s["status"]) or (priority and priority != s["priority"])
-                or s["next_step"] or holds_row(state["priority"]["issues"].get(key))):
+                or s["next_step"] or s["flag"] or holds_row(state["priority"]["issues"].get(key))):
             continue
         try:
             issue = load_issue(s["repo"], s["number"], lean=True)
@@ -3028,6 +3712,8 @@ def run_umbrellas(run):
             ensure_item(issue, dry, None, changes)
             if status and status != issue["status"]:
                 set_status(issue, status, dry, changes)
+            if issue["flag"]:
+                clear_flag(issue, dry, changes, " (an umbrella never waits for the owner)")
             basis = f"sum of {counted} sub-issues" + (f"; {missing} without an estimate" if missing else "")
             est_changed = new_est is not None and new_est != issue["estimate"]
             if est_changed:
@@ -3069,21 +3755,14 @@ def run_umbrellas(run):
 
 # Priority re-evaluation: change detection
 
-def is_duplicate_marking(body):
-    """Whether a comment is GitHub's duplicate marking as triage posts it (bare) or posted it before 39-R16's test
-    (behind the duplicate marker line)."""
-    return bool(DUPLICATE_MARKING_RE.fullmatch((body or "").strip()))
+is_duplicate_marking = flow_contract.is_duplicate_marking
 
 
 def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def owner_comment(c, owner):
-    """Whether a comment of a loaded issue holds the owner's own words: his login, no marker, not the duplicate
-    marking."""
-    return (c["authorAssociation"] in TRUSTED_AUTHORS and login(c["author"]) == owner
-            and not c["body"].startswith(MARK_PREFIX) and not is_duplicate_marking(c["body"]))
+owner_comment = flow_contract.owner_comment
 
 
 def owner_spoke(issue):
@@ -3128,7 +3807,7 @@ def remember(state, issue, evaluated=False):
     """Stores the stamp and the fingerprint of the issue as loaded; for an evaluation that is the load the model
     saw, and its due triggers are cleared."""
     entry = watch(state, issue["key"])
-    entry.update(seen=issue["seen"], print=fingerprint(issue), outside=not issue["trusted"])
+    entry.update(seen=issue["seen"], print=fingerprint(issue), outside=not issue["trusted"], flag=issue["flag"])
     if evaluated:
         entry["due"] = {}
         if not issue["trusted"]:
@@ -3216,8 +3895,9 @@ def detect_changes(run, milestones):
             known["milestones"][repo] = milestones[repo]
     for key, s in run.index.items():
         entry = known["issues"].get(key, {})
-        if not (s["open"] and not s["subs_total"] and "print" in entry) or (
-                entry["seen"] == s["seen"] and entry["print"]["issue-milestone"] == s["milestone"]):
+        if key in run.unsettled or not (s["open"] and not s["subs_total"] and "print" in entry) or (
+                entry["seen"] == s["seen"] and entry["print"]["issue-milestone"] == s["milestone"]
+                and entry.get("flag", s["flag"]) == s["flag"]):
             continue
         if time.time() > DEADLINE - MODEL_TIMEOUT_S:
             break
@@ -3283,7 +3963,7 @@ def priority_state(p):
             isinstance(printed, dict) and set(printed) == set(ISSUE_TRIGGERS)
             and all(v is None or isinstance(v, str) for v in printed.values())
             and isinstance(e.get("seen"), str) and isinstance(e.get("outside"), bool)))
-            and ("evaluated" not in e or _utc_time(e["evaluated"])))
+            and e.get("flag") in (None, True, False) and ("evaluated" not in e or _utc_time(e["evaluated"])))
     p = p if isinstance(p, dict) else {}
     return {"strategy": {k: v for k, v in _items(p.get("strategy")) if isinstance(v, str)},
             "milestones": {k: v for k, v in _items(p.get("milestones"))
@@ -3313,12 +3993,31 @@ def load_state():
     # the issues the script flagged, with their originals: a cache for the observation pass, never the memory
     state["dup_flags"] = {k: v for k, v in _items(state.get("dup_flags"))
                           if isinstance(v, list) and all(isinstance(x, str) for x in v)}
-    # the flags whose record was written but whose marking, ledger or Next step may not have been (F2): finish_flags
-    state["dup_pending"] = {k: v for k, v in _items(state.get("dup_pending"))
-                            if isinstance(v, dict) and isinstance(v.get("originals"), list) and v["originals"]
-                            and all(isinstance(x, str) for x in v["originals"]) and isinstance(v.get("held"), bool)
-                            and (v.get("status") is None or isinstance(v.get("status"), str))
-                            and isinstance(v.get("moved", False), bool)}
+    # the flags whose record was written but whose marking, ledger, flag or Next step may not have been (F2):
+    # finish_flags; flagged says that the flag was set, so a flag found empty later is the owner's. An entry of the
+    # shape from before the flag (it moved a Status option that is gone) cannot be finished, so it goes with a notice
+    def flag_entry(v):
+        return (isinstance(v, dict) and set(v) == {"originals", "held", "flagged"} and isinstance(v["originals"], list)
+                and v["originals"] and all(isinstance(x, str) for x in v["originals"]) and isinstance(v["held"], bool)
+                and isinstance(v["flagged"], bool))
+    entries = dict(_items(state.get("dup_pending")))
+    old = [k for k, v in entries.items() if isinstance(v, dict) and ("status" in v or "moved" in v)]
+    if old:
+        log(f"state.json: an interrupted duplicate flag of the shape before the flag dropped: {', '.join(old)} (its "
+            "record may say Next step Reject while Next step is not; the owner checks it)")
+    state["dup_pending"] = {k: v for k, v in entries.items() if flag_entry(v)}
+    # triage's own questions: a park whose record was written but whose flag or Next step may not have been
+    # (finish_parks), and a park written while its repository had no field Question (catch_up_flags)
+    # (a settlement's entry carries the flag it leaves: cleared, or set for a question asked afresh; a re-triage that
+    # withdraws its own question leaves the flag cleared and the model's Next step)
+    def pending_ok(v):
+        flag = v.get("flag", True) if isinstance(v, dict) else None
+        return (isinstance(flag, bool) and (v.get("kind") is None or v.get("kind") in PARK_STEPS)
+                and v.get("next_step") in (("Reject", RETRIAGE) if flag or v.get("kind") else REQUIRED_FIELDS["Next step"])
+                and (not flag or (v.get("kind") and v["next_step"] == PARK_STEPS[v["kind"]]))
+                and (v.get("before") is None or isinstance(v.get("before"), str)))
+    state["park_pending"] = {k: v for k, v in _items(state.get("park_pending")) if pending_ok(v)}
+    state["parks_unflagged"] = {k: v for k, v in _items(state.get("parks_unflagged")) if v in PARK_STEPS}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
     # the judge calls of the issues whose last check found no room for them (judge_calls), so the backfill does not
@@ -3388,6 +4087,7 @@ class Run:
         self.spend, self.over_limit = spend, over_limit
         self.triggers, self.threads, self.check_down = {}, {}, False
         self.searches, self.asked = {}, {}
+        self.unsettled = set()       # issues whose park is pending or whose settlement failed (observe_parks)
 
     def save(self):
         """state.json now, atomically; a dry run saves nothing."""
@@ -3470,6 +4170,12 @@ def configure(path, state, notices):
             continue
         notice_once(state, str(project), None, "", notices)
         accepted.append(project)
+        for repo in project.repos:      # once a day while it lasts (the date is part of the problem), forgotten when fixed
+            notice_once(state, f"flag {project.owner}/{repo}", None if project.question(repo)
+                        else f"missing {datetime.now():%Y-%m-%d}",
+                        f"{project.owner}/{repo}: no issue field {flow_contract.FLAG_FIELD} with the option "
+                        f"{flow_contract.FLAG_OPTION}; triage goes on there without the flag until the owner creates it",
+                        notices)
     use_projects(accepted)
     if not accepted:
         raise ConfigError("no configured project can run")
@@ -3574,8 +4280,11 @@ def main():
         if not args.only:
             run_umbrellas(run)
             run.save()
+            observe_parks(run)         # the owner's answers to triage's own questions, before change detection
             detect_changes(run, milestones)
             finish_flags(run)          # flags an earlier round left half written (F2), before the observation pass
+            finish_parks(run)          # triage's own questions an earlier round left half written
+            catch_up_flags(run)        # and those written before their repository had the field Question
             observe_flags(run)         # its cache changes are saved with the round; a repeat finds nothing to record
         run.triggers.update((k, dict(e["due"])) for k, e in state["priority"]["issues"].items() if e["due"])
         if args.only:
@@ -3595,7 +4304,7 @@ def main():
             todo = {mode: [] for mode in MODES}
             for key, s in index.items():       # priority work has its own predicate: relations work may come too
                 modes = [m for m in (wanted_mode(s, state), "priority" if wants_priority(s, run) else None) if m in todo]
-                if modes and not quarantined(state, key):
+                if modes and not quarantined(state, key) and key not in run.unsettled:
                     for mode in modes:
                         todo[mode].append(s)
             for mode in ("full", "priority"):
@@ -3625,6 +4334,8 @@ def main():
                         notices.append(f"--only {key}: an umbrella; its fields come from its sub-issues")
                         continue
                     mode = "full" if issue["open"] else "closed"
+                if mode == "full" and not args.only and open_question(issue, run):
+                    continue                        # triage's own question still waits for the owner
                 if issue["open"] == (mode == "closed"):
                     if args.only:
                         notices.append(f"--only {key}: mode {mode} does not fit an {'open' if issue['open'] else 'closed'} issue")

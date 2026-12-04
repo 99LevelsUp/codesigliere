@@ -19,7 +19,7 @@ from unittest import mock
 
 import harness
 
-t = harness.t
+t, fc = harness.t, harness.fc
 R = harness.full_result
 BRAINSTORM = "<!-- roadmap-issue-flow:brainstorm -->"
 FENCE_BEGIN, FENCE_END = "===== BEGIN UNTRUSTED TEXT", "===== END UNTRUSTED TEXT ====="     # as issue text writes it
@@ -46,9 +46,10 @@ def triaged(**fields):
             **fields}
 
 
-def record(block):
-    """A triage record whose duplicate-check block is block."""
-    return t.render_full({"trusted": True}, R(), [], ["seed"], [], "", dup=block)
+def record(block, next_step="Brainstorm"):
+    """A triage record whose duplicate-check block is block (a block that flags the issue goes with next_step
+    Reject, as the script writes it)."""
+    return t.render_full({"trusted": True}, R(next_step=next_step), [], ["seed"], [], "", dup=block)
 
 
 def listed(call):
@@ -140,7 +141,7 @@ class Orientation(DuplicateTest):
         self.assertEqual(set(listed(self.judge.calls[0])), {("a#3", "a#10"), ("a#10", "a#12")})
 
     def test_the_analysed_issue_is_the_original_even_when_newer(self):
-        self.other(12, fields=triaged(Status="Ready"))
+        self.other(12, fields=triaged(Status="Analyzed"))
         self.other(13, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
         self.other(14, fields=triaged(Status="Analyzed"))           # the names of #66 count too
         self.other(15, fields=triaged(Status="Planned"))
@@ -159,7 +160,7 @@ class Orientation(DuplicateTest):
     def test_of_two_analysed_issues_the_lower_number_is_the_original(self):
         # what an analysed pair is then (only reported) is pinned by OtherIssues.test_both_analysed_is_only_reported
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
-        self.other(3, fields=triaged(Status="In progress"))
+        self.other(3, fields=triaged(Status="Planned"))
         self.other(4)
         self.search(3, 4)
         self.round()
@@ -420,7 +421,7 @@ class Calls(DuplicateTest):
 
     def test_an_outside_issue_is_judged_by_its_committed_analysis(self):
         """39-R5: an outside author can still edit the body, so the reviewed spec in the repository counts."""
-        self.other(4, author="stranger", association="NONE", body="Outside text.", fields=triaged(Status="Ready"))
+        self.other(4, author="stranger", association="NONE", body="Outside text.", fields=triaged(Status="Analyzed"))
         self.search(4)
         folder = os.path.join(t.MIRRORS, "a", "docs", "brainstorms")
         os.makedirs(folder)
@@ -789,9 +790,9 @@ class Flags(DuplicateTest):
         self.other(3)
         self.search(3)
         self.judge.verdicts[("a#3", "a#10")] = True
-        self.model.results["a#10"] = R(priority="P1", alternatives=[{"option": "Decide", "why_not": "No options."}])
+        self.model.results["a#10"] = R(priority="P1", alternatives=[{"option": "Debug", "why_not": "No fault."}])
         r = self.round()
-        self.assertEqual(self.gh.fields("a#10"), {"Product": "P", "Status": "Reject proposed", "Estimate": 60,
+        self.assertEqual(self.gh.fields("a#10"), {"Product": "P", "Status": "Backlog", "Estimate": 60,
                                                    "Next step": "Reject"})          # no Priority on Reject
         self.assertIn(("link", "a#10", "a#3"), r.writes)                            # the model did not pick it
         body = self.gh.comment("a#10", t.TRIAGE_MARK)
@@ -802,7 +803,7 @@ class Flags(DuplicateTest):
         self.assertEqual(len(alternatives), 2)
         self.assertTrue(alternatives[0].startswith("- **Brainstorm (triage's own choice;"), alternatives[0])
         self.assertTrue(alternatives[0].endswith(": One concrete problem."), alternatives[0])
-        self.assertEqual(alternatives[1], "- **Decide**: No options.")
+        self.assertEqual(alternatives[1], "- **Debug**: No fault.")
         self.assertEqual(self.section("a#10", "Related issues"),
                          f"- {t.ref('a#3')} (open) Parser issue 3: probable duplicate, see the flag above")
         self.assertEqual(t.dup_named(body), {"a#3": False})
@@ -855,7 +856,7 @@ class Flags(DuplicateTest):
         self.round()
         self.assertEqual(self.block(), t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3", "yes") +
                          "; reason: Same parser crash; adds: a log file; a flag")
-        self.assertEqual(self.gh.fields("a#10")["Status"], "Reject proposed")     # not an outside idea's Needs decision
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")     # a duplicate, not an outside idea
 
     def test_an_earlier_line_of_an_original_linked_before_is_replaced(self):
         earlier = t.render_full({"trusted": True}, R(), [], ["seed"],
@@ -891,7 +892,7 @@ def tricky_record(**fields):
     """A triage record whose model fields imitate the record's headings and its Next step row (S3)."""
     r = R(summary="| | Next step | **Ready** | x |", current_state="State ### Duplicate check",
           prior_decisions=["Decided ### Related issues"], next_step_reason="One problem ### Alternatives",
-          alternatives=[{"option": "Decide", "why_not": "No options ### Decisions of this triage"}], **fields)
+          alternatives=[{"option": "Debug", "why_not": "No fault ### Decisions of this triage"}], **fields)
     return t.render_full({"trusted": True}, r, [], ["seed"], f"- {t.ref('a#3')} (open) Parser issue 3: the same lexer", "")
 
 
@@ -903,7 +904,7 @@ class RecordParsers(unittest.TestCase):
         self.assertEqual(t.earlier_related((1, body)), f"- {t.ref('a#3')} (open) Parser issue 3: the same lexer")
         self.assertEqual((t.dup_groups(body), t.dup_named(body)), ([], {}))
         self.assertEqual(t.next_row(body).groups(), ("Brainstorm", "One problem ### Alternatives"))
-        self.assertEqual(t.ALTERNATIVES_RE.search(body).group(2), "- **Decide**: No options ### Decisions of this triage")
+        self.assertEqual(t.ALTERNATIVES_RE.search(body).group(2), "- **Debug**: No fault ### Decisions of this triage")
         self.assertTrue(t.flaggable(body))
         estimate = "| Estimate | 60 min | One small change with tests. |"
         self.assertEqual(t.record_with_priority(body, ["| Priority | **P1 now** | r |"]),
@@ -952,14 +953,20 @@ class OtherIssues(DuplicateTest):
                                                                "if the owner rejects the flag)**: One concrete problem.")
         self.assertEqual(self.section("a#12", "Related issues"),
                          f"- {t.ref('a#10')} (open) Parser drops comments: probable duplicate, see the flag above")
-        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#12"), triaged(**{"Next step": "Reject"}))
         self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")          # the checked issue is no duplicate
         self.assertEqual(self.section("a#10", "Related issues"),
                          f"- {t.ref('a#12')} (open) Parser issue 12: probable duplicate of this issue (the duplicate check)")
         tail = r.writes[r.writes.index(("field", "a#10", "Next step", "Brainstorm")) + 1:]
-        self.assertEqual(tail[:5], [("field", "a#12", "Status", "Reject proposed"), ("state",),  # the pending flag (F2)
+        self.assertEqual(tail[:6], [("state",),  # the pending flag (F2)
                                     ("comment~", "a#12", "triage"), ("ledger", "a#12", "duplicate"),
+                                    ("flag", "a#12", True), ("state",),        # the pending flag knows it is set
                                     ("field", "a#12", "Next step", "Reject")])
+        self.assertEqual(fc.parse_decision(body), (fc.reject_block(), []))           # parked like a full triage
+        self.assertTrue(body.endswith(fc.render_decision(fc.reject_block(), fc.decision_stamp(
+            body, {"createdAt": "2000-01-01T00:00:00Z"}).time)))
+        self.assertIn("| Flag | Waiting (set by triage) |", body)
+        self.assertIs(self.gh.issue("a#12")["flag"], True)
         self.assertIn(("link", "a#10", "a#12"), r.writes)
         self.assertEqual([w for w in r.writes if "a#13" in w], [])                   # without a record: untouched
         self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
@@ -1012,17 +1019,19 @@ class OtherIssues(DuplicateTest):
         self.assertEqual(t.next_row(after).group(1), "Reject")
         self.assertEqual(self.section("a#12", "Alternatives").split("\n"), [
             "- **Brainstorm (the step before the flag; it applies if the owner rejects the flag)**: One problem ### "
-            "Alternatives", "- **Decide**: No options ### Decisions of this triage"])
+            "Alternatives", "- **Debug**: No fault ### Decisions of this triage"])
         self.assertEqual(t.dup_named(after), {"a#10": False})
-        changed = [line for line in after.split("\n") if line not in before.split("\n")]
-        self.assertTrue(all(line.startswith(("- ", "| Next step |", t.DUP_HEADING, t.DUP_FLAGGED)) for line in changed),
-                        changed)
+        head, block = after.split("\n\n## Decision\n")
+        self.assertEqual(fc.parse_decision(after), (fc.reject_block(), []))          # the script-built question, last
+        changed = [line for line in head.split("\n") if line not in before.split("\n")]
+        self.assertTrue(all(line.startswith(("- ", "| Next step |", "| Flag |", t.DUP_HEADING, t.DUP_FLAGGED))
+                            for line in changed), changed)
         self.assertEqual([line for line in before.split("\n") if line not in after.split("\n")],
                          ["| Next step | **Brainstorm** | One problem ### Alternatives |"])
 
     def test_a_candidate_already_flagged_is_left_alone(self):
-        self.other(12, comments=[harness.comment(record(t.DUP_FLAGGED + "\n\n" + flag_line("a#5", "Parser issue 5")))],
-                   fields=triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.other(12, comments=[harness.comment(record(t.DUP_FLAGGED + "\n\n" + flag_line("a#5", "Parser issue 5"),
+                                                        "Reject"))], fields=triaged(**{"Next step": "Reject"}))
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
         r = self.round()
@@ -1041,7 +1050,7 @@ class OtherIssues(DuplicateTest):
 
     def test_both_analysed_is_only_reported(self):
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
-        self.triaged_with_record(12, Status="In progress")
+        self.triaged_with_record(12, Status="Planned")
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
         r = self.round()
@@ -1053,7 +1062,7 @@ class OtherIssues(DuplicateTest):
 
     def test_both_analysed_is_only_reported_when_the_checked_issue_is_the_newer(self):
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
-        self.triaged_with_record(3, Status="Ready")
+        self.triaged_with_record(3, Status="Analyzed")
         self.search(3)
         self.judge.verdicts[("a#3", "a#10")] = True
         r = self.round()
@@ -1075,7 +1084,7 @@ class OtherIssues(DuplicateTest):
 
     def test_of_several_originals_the_oldest_analysed_one_wins(self):
         self.other(3)
-        self.other(12, fields=triaged(Status="Ready"))
+        self.other(12, fields=triaged(Status="Analyzed"))
         self.other(13, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
         self.search(3, 13, 12)
         self.judge.verdicts.update({("a#3", "a#10"): True, ("a#12", "a#10"): True, ("a#13", "a#10"): True})
@@ -1240,7 +1249,7 @@ class Marking(DuplicateTest):
         at = mine.index(("comment+", "a#10", "triage"))
         self.assertEqual(mine[at:], [("comment+", "a#10", "triage"), ("comment+", "a#10", "marking"),
                                      ("ledger", "a#10", "triage"), ("field", "a#10", "Estimate", 60),
-                                     ("field", "a#10", "Next step", "Reject")])
+                                     ("flag", "a#10", True), ("field", "a#10", "Next step", "Reject")])
         self.assertIn("marked as a duplicate of " + t.ref("a#3"), self.chat(r))
         self.assertIn("marked as a duplicate of " + t.ref("a#3"), r.ledger[-1]["changes"])
         self.assertNotIn("Duplicate of #3", self.gh.comment("a#10", t.TRIAGE_MARK))   # never in the record
@@ -1324,7 +1333,7 @@ class Marking(DuplicateTest):
 
     def test_a_pair_only_reported_is_never_marked(self):
         self.gh.add_comment("a#10", BRAINSTORM + "\n## Brainstorm record")
-        self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="In progress"))
+        self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="Planned"))
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
         self.round()
@@ -1337,9 +1346,8 @@ class Marking(DuplicateTest):
         r = self.round()
         self.assertEqual((self.markings(), self.markings("a#12")), ([], ["Duplicate of #10"]))
         self.assertEqual([w for w in r.writes if "a#12" in w and w[0] != "link"],
-                         [("field", "a#12", "Status", "Reject proposed"), ("comment~", "a#12", "triage"),
-                          ("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"),
-                          ("field", "a#12", "Next step", "Reject")])
+                         [("comment~", "a#12", "triage"), ("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"),
+                          ("flag", "a#12", True), ("field", "a#12", "Next step", "Reject")])
         self.assertIn("marked as a duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
 
     def test_a_failed_post_is_not_retried_and_next_step_is_not_written(self):
@@ -1353,7 +1361,7 @@ class Marking(DuplicateTest):
         self.assertIsNotNone(self.gh.comment("a#10", t.TRIAGE_MARK))            # the record came first
 
     def test_a_failed_post_on_the_other_issue_leaves_its_next_step(self):
-        """The residual of this order: its record flags it and Status is Reject proposed, but Next step stays."""
+        """The residual of this order: its record flags it, but Next step stays."""
         self.other(12, comments=[harness.comment(record(""))])
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
@@ -1370,9 +1378,9 @@ class Marking(DuplicateTest):
         self.assertEqual((r.writes, list(t.load_state()["dup_pending"])), ([], ["a#12"]))     # a dry run leaves it
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
         self.assertEqual((self.markings("a#12"), len(self.marking_posts())), (["Duplicate of #10"], 2))
-        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#12"), triaged(**{"Next step": "Reject"}))
         self.assertEqual([w for w in r.writes if w[0] != "state"],
-                         [("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"),
+                         [("comment+", "a#12", "marking"), ("ledger", "a#12", "duplicate"), ("flag", "a#12", True),
                           ("field", "a#12", "Next step", "Reject")])
         self.assertIn("probable duplicate of " + t.ref("a#10"), self.chat(r, "a#12"))
         self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({"a#12": ["a#10"]}, {}))
@@ -1380,83 +1388,26 @@ class Marking(DuplicateTest):
         self.assertEqual(([w for w in r.writes if w[0] != "state"], len(self.marking_posts())), ([], 2))
 
     def test_an_interrupted_flag_whose_record_was_never_written_is_dropped(self):
-        self.other(12, comments=[harness.comment(record(""))])
-        self.search(12)
-        self.judge.verdicts[("a#10", "a#12")] = True
-        cid = self.gh.issue("a#12")["comments"][0]["id"]
-        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
-                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
-        r = self.round()
-        self.assertEqual(list(r.state["dup_pending"]), ["a#12"])
-        self.assertEqual(self.gh.fields("a#12")["Status"], "Reject proposed")
-        self.judge.verdicts.clear()                       # the backfill of a#10 in the next round flags nothing
-        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        # N3: the Status the flag set goes back, since no record gives a reason for it
-        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]),
-                         ([("field", "a#12", "Status", "Backlog"), ("ledger", "a#12", "duplicate")], {}))
-        self.assertEqual((self.gh.fields("a#12"), self.markings("a#12")), (triaged(), []))
-        self.assertIn("Status Reject proposed->Backlog", self.chat(r, "a#12"))
-        self.assertEqual(r.ledger[-1]["status"], "Backlog")
-
-    def interrupted_flag_of_12(self):
-        """A flag of a#12 whose record write failed: its pending entry, Status Reject proposed, Next step as it was."""
-        self.other(12, comments=[harness.comment(record(""))])
-        self.search(12)
-        self.judge.verdicts[("a#10", "a#12")] = True
-        cid = self.gh.issue("a#12")["comments"][0]["id"]
-        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
-                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
-        self.round()
-        self.judge.verdicts.clear()
-
-    def test_a_dropped_flag_leaves_a_status_the_owner_set_meanwhile(self):
-        self.interrupted_flag_of_12()
-        self.on_board("a#12", Status="Needs decision")
-        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
-        self.assertEqual(self.gh.fields("a#12")["Status"], "Needs decision")
-
-    def test_a_dropped_flag_leaves_the_status_of_a_closed_or_otherwise_flagged_or_rejected_issue(self):
-        """N3: the Status goes back only when the issue is open, its record holds no flag at all and Next step is not
-        Reject: a closed issue, a record that flags another original, or the owner's Next step Reject keep theirs."""
-        flagged_3 = record(t.DUP_FLAGGED + "\n\n- " + t.ref("a#3") + " (open) Parser issue 3")
-        for case in ("closed", "other original", "next step reject"):
-            with self.subTest(case=case):
+        """The flag moves no Status, so an entry whose record never held it goes without a write, also when the owner
+        changed the Status meanwhile."""
+        for status in (None, "Analyzed"):
+            with self.subTest(status=status):
                 self.setUp()
-                self.interrupted_flag_of_12()
-                issue = self.gh.issue("a#12")
-                if case == "closed":
-                    issue.update(state="CLOSED", reason="NOT_PLANNED", closed_at="2026-11-02T10:00:00Z")
-                elif case == "other original":
-                    issue["comments"][0]["body"] = flagged_3
-                else:
-                    self.on_board("a#12", Status="Reject proposed", **{"Next step": "Reject"})
+                self.other(12, comments=[harness.comment(record(""))])
+                self.search(12)
+                self.judge.verdicts[("a#10", "a#12")] = True
+                cid = self.gh.issue("a#12")["comments"][0]["id"]
+                self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
+                             when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
+                r = self.round()
+                self.assertEqual(list(r.state["dup_pending"]), ["a#12"])
+                self.assertEqual(self.gh.fields("a#12"), triaged())
+                self.judge.verdicts.clear()               # the backfill of a#10 in the next round flags nothing
+                if status:
+                    self.on_board("a#12", Status=status)
                 r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-                self.assertNotIn(("field", "a#12", "Status", "Backlog"), r.writes)
-                self.assertEqual((self.gh.fields("a#12")["Status"], r.state["dup_pending"]), ("Reject proposed", {}))
-
-    def test_a_dropped_flag_that_did_not_move_the_status_writes_nothing(self):
-        self.other(12, comments=[harness.comment(record(""))], fields=triaged(Status="Reject proposed"))
-        self.search(12)
-        self.judge.verdicts[("a#10", "a#12")] = True
-        cid = self.gh.issue("a#12")["comments"][0]["id"]
-        self.gh.fail("comment-edit", "HTTP 500: Internal Server Error", times=1,
-                     when=lambda cmd: f"issues/comments/{cid}" in cmd[4])
-        r = self.round()
-        self.assertEqual(r.state["dup_pending"]["a#12"]["moved"], False)
-        self.judge.verdicts.clear()
-        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
-        self.assertEqual(self.gh.fields("a#12")["Status"], "Reject proposed")
-
-    def test_a_failed_status_restore_keeps_the_entry_for_the_next_round(self):
-        self.interrupted_flag_of_12()
-        self.gh.fail("item-edit", "HTTP 500: Internal Server Error", times=1)
-        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        self.assertEqual((list(r.state["dup_pending"]), self.gh.fields("a#12")["Status"]),
-                         (["a#12"], "Reject proposed"))
-        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        self.assertEqual((r.state["dup_pending"], self.gh.fields("a#12")["Status"]), ({}, "Backlog"))
+                self.assertEqual(([w for w in r.writes if "a#12" in w], r.state["dup_pending"]), ([], {}))
+                self.assertEqual((self.gh.fields("a#12"), self.markings("a#12")), (triaged(Status=status or "Backlog"), []))
 
     def test_an_interrupted_flag_with_a_held_marking_is_finished_without_one(self):
         self.gh.issue("a#10").update(author="stranger", association="NONE")
@@ -1478,18 +1429,40 @@ class Marking(DuplicateTest):
         self.assertEqual((self.markings("a#12"), self.marking_posts()), ([], []))
         self.assertIn(t.MARK_HELD[2:], self.chat(r, "a#12"))
 
-    def test_an_interrupted_flag_the_owner_answered_meanwhile_goes_to_the_observation_pass(self):
+    def interrupted_after_the_flag(self):
+        """a#12 flagged in its record with the flag set, but Next step Reject failed once (an open pending entry)."""
         self.other(12, comments=[harness.comment(record(""))])
         self.search(12)
         self.judge.verdicts[("a#10", "a#12")] = True
-        self.gh.fail("comment-post", "HTTP 502: Bad Gateway", when=lambda cmd: "Duplicate of" in " ".join(cmd))
-        self.round()
-        self.gh.issue("a#12")["items"][self.gh.project_id]["fields"]["Status"] = "Backlog"     # the owner's answer
-        self.gh.faults.clear()
+
+        def next_step_of_a12(cmd):
+            return "PVTI-a-12-1" in cmd and t.proj("a").field("Next step") in cmd
+        self.gh.fail("item-edit", "HTTP 500: Internal Server Error", times=1, when=next_step_of_a12)
+        r = self.round()
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.gh.issue("a#12")["flag"]), ("Brainstorm", True))
+        self.assertEqual(r.state["dup_pending"], {"a#12": {"originals": ["a#10"], "held": False, "flagged": True}})
+
+    def test_an_interrupted_flag_the_owner_answered_meanwhile_goes_to_the_observation_pass(self):
+        """His decline by hand: the owner cleared the flag that the pending entry says triage set; the flag is not set
+        again, Next step stays his, and the pair is recorded as rejected."""
+        self.interrupted_after_the_flag()
+        self.gh.flag_by_hand("a#12", False)                                         # the owner's answer
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
-        self.assertEqual((self.gh.fields("a#12")["Next step"], self.markings("a#12")), ("Brainstorm", []))
+        self.assertEqual([w for w in r.writes if "a#12" in w and w[0] in ("flag", "field")], [])
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Brainstorm")
+        self.assertIn('undo the "Duplicate of #10" marking by hand', self.chat(r, "a#12"))
         self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {"a#10": True})
         self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({}, {}))
+
+    def test_an_interrupted_flag_whose_issue_moved_on_in_its_phase_is_finished(self):
+        """The Status is the phase only: a move to Analyzed meanwhile is no answer to the flag."""
+        self.interrupted_after_the_flag()
+        self.on_board("a#12", Status="Analyzed")
+        r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+        self.assertEqual([w for w in r.writes if "a#12" in w and w[0] in ("flag", "field")],
+                         [("field", "a#12", "Next step", "Reject")])                # the flag is set already
+        self.assertEqual(t.dup_named(self.gh.comment("a#12", t.TRIAGE_MARK)), {"a#10": False})
+        self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({"a#12": ["a#10"]}, {}))
 
     def test_a_dry_run_plans_the_marking_and_posts_nothing(self):
         self.other(4, author="stranger", association="NONE")       # outside text, flagging the trusted a#10
@@ -1519,7 +1492,7 @@ class Marking(DuplicateTest):
     def test_the_bare_marking_is_labelled_as_triage_s_in_the_model_s_context(self):
         def described(body, author="o", association="OWNER"):
             return t.describe_comment(dict(body=body, author={"login": author}, authorAssociation=association,
-                                           createdAt="2026-12-02T10:00:00Z"))
+                                           createdAt="2026-12-02T10:00:00Z"), "o")
 
         for body in ("Duplicate of #3", t.MARK_PREFIX + "duplicate -->\nDuplicate of #3"):
             with self.subTest(body=body):
@@ -1558,7 +1531,7 @@ class Rejection(DuplicateTest):
     def test_a_pair_the_owner_took_out_of_reject_is_never_flagged_again(self):
         """With state.json empty: the record names the pair, and the flagged issue is open with Next step Brainstorm."""
         self.other(3)
-        self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3")))
+        self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3"), "Reject"))
         self.on_board("a#10", **{"Next step": "Brainstorm"})
         self.search(3, 10)
         self.judge.verdicts[("a#3", "a#10")] = True
@@ -1572,8 +1545,8 @@ class Rejection(DuplicateTest):
 
     def test_taking_the_issue_out_of_reject_rejects_every_original_that_flagged_it(self):
         self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") + "\n\n" +
-                                           t.DUP_ALSO + "\n\n" + flag_line("a#4", "Parser issue 4")))
-        self.on_board("a#10", Status="Backlog", **{"Next step": "Decide"})
+                                           t.DUP_ALSO + "\n\n" + flag_line("a#4", "Parser issue 4"), "Reject"))
+        self.on_board("a#10", Status="Backlog", **{"Next step": "Ideate"})
         self.other(3)
         self.other(4)
         self.search(3, 4)
@@ -1585,7 +1558,7 @@ class Rejection(DuplicateTest):
     def test_a_reset_issue_is_checked_again_and_keeps_its_rejected_pairs(self):
         rejected = "- " + t.ref("a#4") + " (open) Parser issue 4: the owner says it is not a duplicate"
         self.gh.add_comment("a#10", record(t.DUP_FLAGGED + "\n\n" + flag_line("a#3", "Parser issue 3") + "\n\n" +
-                                           t.DUP_REJECTED + "\n\n" + rejected))
+                                           t.DUP_REJECTED + "\n\n" + rejected, "Reject"))
         self.gh.issue("a#10")["items"][self.gh.project_id] = dict(id="PVTI-a10", fields={"Status": "Backlog"})
         self.other(3)
         self.other(4)
@@ -1603,6 +1576,220 @@ class Rejection(DuplicateTest):
         self.round()
         self.assertIn(t.DUP_REJECTED + "\n\n" + rejected, self.block())
         self.assertIn(t.CHECK_DOWN, self.block())
+
+
+class FlagMemory(DuplicateTest):
+    """The duplicate memory reads the owner's evidence on the flag, not a Status: a pair counts as rejected by him
+    when he declines the Reject (a relayed decline, or clearing its flag by hand), when he sets another Next step
+    himself, or when a re-triage after his own comment drops the Reject; never on triage's own drop, never on the
+    Next step Triage that a settlement writes, and never while a flag of the script is half written."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(t, "utc_now", self.gh.now))     # stamps ordered with the owner's comments
+
+    def flag_12(self):
+        """a#12 flagged in its existing record by a#10's check, as its probable duplicate."""
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        self.round()
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.gh.issue("a#12")["flag"]), ("Reject", True))
+
+    def flag_10(self):
+        """a#10 flagged by its own full triage, as a probable duplicate of a#3."""
+        self.other(3)
+        self.search(3)
+        self.judge.verdicts[("a#3", "a#10")] = True
+        self.round()
+        self.assertEqual((self.gh.fields("a#10")["Next step"], self.gh.issue("a#10")["flag"]), ("Reject", True))
+
+    def pass_round(self):
+        return harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
+
+    def relay_decline(self, key):
+        """The owner's relayed decline of the Reject in key's triage record."""
+        rec = [c for c in self.gh.issue(key)["comments"] if c["body"].startswith(t.TRIAGE_MARK)][-1]
+        repo, _, n = key.partition("#")
+        title = [o["title"] for o in fc.reject_block()[0]["options"] if o["letter"] == fc.REJECT_DECLINE][0]
+        self.gh.add_comment(key, fc.render_relayed({
+            "record": f"https://github.com/o/{repo}/issues/{n}#issuecomment-{rec['id']}",
+            "stamp": fc.decision_stamp(rec["body"], {"createdAt": rec["created"]}),
+            "answers": [{"q": 1, "letter": fc.REJECT_DECLINE, "title": title, "channel": "Telegram",
+                         "date": "04.12.2026", "sender": "4242", "meaning": "Not the same problem."}]}))
+
+    def rejected(self, key, original):
+        return t.dup_named(self.gh.comment(key, t.TRIAGE_MARK)).get(original)
+
+    def test_a_hand_cleared_duplicate_reject_rejects_the_pair(self):
+        self.flag_12()
+        self.pass_round()                                     # remembers a#12 as it is after the flag
+        self.gh.flag_by_hand("a#12", False, bump_issue=False)
+        r = self.pass_round()
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Triage")
+        self.assertIs(self.rejected("a#12", "a#10"), True)
+        self.assertEqual(r.state["dup_flags"], {})
+        self.assertIn("a#12 [duplicate] Parser issue 12: the owner took it out of Reject", r.report)
+
+    def test_a_relayed_decline_rejects_the_pair(self):
+        self.flag_12()
+        self.relay_decline("a#12")
+        r = self.pass_round()
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.gh.issue("a#12")["flag"]), ("Triage", False))
+        self.assertIs(self.rejected("a#12", "a#10"), True)
+        self.assertEqual(r.state["dup_flags"], {})
+
+    def test_a_flag_cleared_for_a_later_step_s_question_rejects_nothing(self):
+        """Once a step asked its own question, an empty flag answers that step, not the duplicate's Reject."""
+        self.flag_12()
+        self.gh.add_comment("a#12", t.BRAINSTORM_MARK + "\n## Brainstorm paused (04.12.2026, Codesigliere)\n\nAnalysis."
+                            "\n\n" + fc.render_decision(fc.outside_idea_block(), self.gh.now()).replace(
+                                "Kind: outside-idea\n", ""))
+        self.gh.flag_by_hand("a#12", False)
+        self.model.results["a#12"] = R()
+        calls = len(self.judge.calls)
+        harness.run_round(self.gh, self.model, "--only", "a#12", judge=self.judge)
+        self.assertEqual(len(self.judge.calls), calls + 1)                  # judged again, not taken as his rejection
+        self.assertIsNot(self.rejected("a#12", "a#10"), True)
+
+    def test_a_decline_about_an_earlier_text_rejects_nothing(self):
+        """An answer counts only for the text it was asked about: after an edit the re-triage judges the pair again."""
+        self.flag_12()
+        self.relay_decline("a#12")
+        self.gh.edit_issue("a#12", body="Parser problem number 12, also in strings.")
+        r = self.pass_round()
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Triage")
+        self.assertIs(self.rejected("a#12", "a#10"), False)
+        self.assertEqual(r.state["dup_flags"], {"a#12": ["a#10"]})
+
+    def test_the_owner_moving_next_step_away_from_reject_rejects_the_pair(self):
+        self.flag_12()
+        self.gh.board_edit("a#12", "Next step", "Debug")
+        r = self.pass_round()
+        self.assertIs(self.rejected("a#12", "a#10"), True)
+        self.assertEqual((self.gh.fields("a#12")["Next step"], r.state["dup_flags"]), ("Debug", {}))
+
+    def test_the_settlement_s_next_step_triage_after_the_owner_s_own_comment_rejects_nothing(self):
+        """His comment is not by itself a decline: the Next step Triage that the settlement writes is triage's, and
+        the re-triage reads his words."""
+        self.flag_10()
+        self.gh.add_comment("a#10", "Hm, #3 is about the lexer, I am not sure.")
+        r = self.pass_round()
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Triage")
+        self.assertIs(self.rejected("a#10", "a#3"), False)
+        self.assertEqual(r.state["dup_flags"], {"a#10": ["a#3"]})
+        self.assertNotIn("took it out of Reject", r.report)
+
+    def test_a_re_triage_that_drops_the_reject_after_the_owner_s_own_comment_rejects_the_pair(self):
+        self.flag_10()
+        self.gh.add_comment("a#10", "Hm, #3 is about the lexer, I am not sure.")
+        comment = self.gh.issue("a#10")["comments"][-1]
+        self.judge.verdicts[("a#3", "a#10")] = False                    # the judge reads his words this time
+        r = harness.run_round(self.gh, self.model, judge=self.judge)    # the settlement, then the re-triage
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+        self.assertIs(self.rejected("a#10", "a#3"), True)
+        link = f"https://github.com/o/a/issues/10#issuecomment-{comment['id']}"
+        self.assertEqual(fc.kept_lines(self.gh.comment("a#10", t.TRIAGE_MARK)),
+                         [fc.decline_line(t.today_cz(), link, fc.text_digest("Parser drops comments",
+                                                                              "The parser drops comments in strings."))])
+        self.assertEqual(r.state["dup_flags"], {})
+
+    def test_triage_s_own_drop_clears_its_flag_and_rejects_nothing(self):
+        self.flag_12()
+        self.judge.verdicts[("a#10", "a#12")] = False
+        self.model.results["a#12"] = R()
+        r = harness.run_round(self.gh, self.model, "--only", "a#12", judge=self.judge)
+        self.assertIn(("flag", "a#12", False), r.writes)
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.gh.issue("a#12")["flag"]), ("Brainstorm", False))
+        self.assertIsNone(self.rejected("a#12", "a#10"))
+        self.assertEqual(r.state["dup_flags"], {})
+
+    def test_a_half_written_flag_is_no_rejection_for_a_check_of_its_issue(self):
+        """A pending entry of a flag whose record says Reject while Next step is not written yet: a re-triage of the
+        issue judges the pair again instead of taking it as the owner's rejection."""
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+
+        def next_step_of_a12(cmd):
+            return "PVTI-a-12-1" in cmd and t.proj("a").field("Next step") in cmd
+        self.gh.fail("item-edit", "HTTP 500: Internal Server Error", times=1, when=next_step_of_a12)
+        r = self.round()
+        self.assertEqual((list(r.state["dup_pending"]), self.gh.fields("a#12")["Next step"]), (["a#12"], "Brainstorm"))
+        self.model.results["a#12"] = R()
+        self.search(10)
+        harness.run_round(self.gh, self.model, "--only", "a#12", judge=self.judge)
+        self.assertIs(self.rejected("a#12", "a#10"), False)
+        self.assertEqual(self.gh.fields("a#12")["Next step"], "Reject")
+
+    def test_a_half_written_flag_is_never_a_hand_clear(self):
+        """The flag write failed, and Next step says Reject anyway (the owner set it): the empty flag is no decline;
+        the next round sets the flag and asks."""
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        self.gh.fail("mutation:setIssueFieldValue", "GraphQL: something went wrong", times=1)
+        r = self.round()
+        self.assertEqual((list(r.state["dup_pending"]), self.gh.issue("a#12")["flag"]), (["a#12"], False))
+        self.gh.board_edit("a#12", "Next step", "Reject")
+        r = self.pass_round()
+        self.assertEqual([w for w in r.writes if "a#12" in w and w[0] in ("flag", "field")], [("flag", "a#12", True)])
+        self.assertEqual((self.gh.fields("a#12")["Next step"], self.gh.issue("a#12")["flag"]), ("Reject", True))
+        self.assertEqual(fc.kept_lines(self.gh.comment("a#12", t.TRIAGE_MARK)), [])
+        self.assertIs(self.rejected("a#12", "a#10"), False)
+        self.assertEqual((r.state["dup_flags"], r.state["dup_pending"]), ({"a#12": ["a#10"]}, {}))
+
+    def test_a_re_triage_whose_check_failed_after_the_owner_s_own_comment_rejects_no_pair(self):
+        """Only a pair judged again and found no duplicate counts as rejected with his decline line."""
+        self.flag_10()
+        self.gh.add_comment("a#10", "Hm, #3 is about the lexer, I am not sure.")
+        self.judge.errors = ["garbage"] * 5               # also the backfill's second try in the same round
+        harness.run_round(self.gh, self.model, judge=self.judge)
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Brainstorm")
+        self.assertIsNot(self.rejected("a#10", "a#3"), True)
+        self.judge.errors = []
+        harness.run_round(self.gh, self.model, judge=self.judge)    # the backfill judges the pair again
+        self.assertEqual(self.gh.fields("a#10")["Next step"], "Reject")
+
+    def test_without_the_field_the_record_says_not_set_and_the_flag_follows_the_field(self):
+        self.gh.issue_fields["a"] = []
+        self.other(12, comments=[harness.comment(record(""))])
+        self.search(12)
+        self.judge.verdicts[("a#10", "a#12")] = True
+        r = self.round()
+        body = self.gh.comment("a#12", t.TRIAGE_MARK)
+        self.assertIn("| Flag | not set: issue field Question missing in a |", body)
+        self.assertEqual(fc.parse_decision(body), (fc.reject_block(), []))
+        self.assertEqual(([w for w in r.writes if w[0] == "flag"], self.gh.fields("a#12")["Next step"]), ([], "Reject"))
+        self.assertEqual((r.state["parks_unflagged"], r.state["dup_pending"]), ({"a#12": "reject"}, {}))
+        self.gh.issue_fields["a"] = harness.issue_fields()
+        r = self.pass_round()
+        self.assertIn(("flag", "a#12", True), r.writes)
+        self.assertIn("| Flag | Waiting (set by triage) |", self.gh.comment("a#12", t.TRIAGE_MARK))
+        self.assertEqual(r.state["parks_unflagged"], {})
+
+    def test_an_issue_waiting_for_the_owner_is_not_flagged_in_its_record(self):
+        """A flag set by a step's question, a question of triage's own in the record, or a settlement of it still half
+        written stays the owner's: the probable duplicate is told in the checked issue's record, and its own re-triage
+        finds the pair."""
+        for case in ("flag", "block", "pending"):
+            with self.subTest(case=case):
+                self.setUp()
+                body = record("")
+                if case == "block":
+                    body += "\n\n" + fc.render_decision(fc.outside_idea_block(), self.gh.now())
+                # the settlement that left the idea in Reject without a question (not approved twice while his
+                # decline holds)
+                if case == "pending":
+                    with open(t.STATE, "w") as f:
+                        json.dump({"park_pending": {"a#12": {"kind": None, "next_step": "Reject", "before": "Triage",
+                                                             "flag": False}}}, f)
+                self.other(12, comments=[harness.comment(body)], flag=case == "flag")
+                self.search(12)
+                self.judge.verdicts[("a#10", "a#12")] = True
+                r = self.round()
+                self.assertEqual([w for w in r.writes if "a#12" in w and w[0] != "link"], [])
+                self.assertEqual(self.gh.comment("a#12", t.TRIAGE_MARK), body)
 
 
 class Backfill(DuplicateTest):
@@ -1675,7 +1862,7 @@ class Backfill(DuplicateTest):
                          "; reason: Compared both texts; adds: nothing")
         self.assertEqual(self.section("a#21", "Alternatives"), "- **Brainstorm (the step before the flag; it applies "
                                                                "if the owner rejects the flag)**: One concrete problem.")
-        self.assertEqual(self.gh.fields("a#21"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#21"), triaged(**{"Next step": "Reject"}))
         self.assertEqual(self.gh.fields("a#12"), triaged())
         self.assertIn(("link", "a#21", "a#12"), r.writes)
         self.assertEqual(self.model.calls, [])
@@ -1951,12 +2138,22 @@ class Backfill(DuplicateTest):
                                                       "a#6": {"calls": 0, "outside": 0}})
 
     def test_only_valid_pending_flags_are_loaded(self):
-        entry = {"originals": ["a#3"], "held": False, "status": "Reject proposed"}
-        state = {"dup_pending": {"a#1": {**entry, "moved": True}, "a#2": entry, "a#4": {**entry, "moved": "yes"},
-                                 "a#5": {**entry, "held": None}, "a#6": {**entry, "originals": []}}}
+        """The flag replaced the Status of the duplicate memory: an entry of the old shape (with the Status it moved)
+        cannot be finished, so it is dropped with a notice in the log."""
+        entry = {"originals": ["a#3"], "held": False, "flagged": False}
+        old = {"originals": ["a#3"], "held": False, "status": "Backlog"}
+        state = {"dup_pending": {"a#1": entry, "a#2": {**entry, "flagged": True}, "a#3": old,
+                                 "a#4": {**old, "moved": True}, "a#5": {**entry, "flagged": "yes"},
+                                 "a#6": {**entry, "held": None}, "a#7": {**entry, "originals": []},
+                                 "a#8": {**entry, "status": "Backlog"}}}
         with open(t.STATE, "w") as f:
             json.dump(state, f)
         self.assertEqual(sorted(t.load_state()["dup_pending"]), ["a#1", "a#2"])
+        with open(t.LOG) as f:
+            notices = [line for line in f if "interrupted duplicate flag" in line]
+        self.assertEqual(len(notices), 1, notices)
+        for key in ("a#3", "a#4", "a#8"):
+            self.assertIn(key, notices[0])
 
     def test_no_time_for_the_search_and_a_judge_call_stops_before_the_search(self):
         self.triaged_with_record(21)
@@ -2110,7 +2307,7 @@ class Backfill(DuplicateTest):
         self.assertEqual(self.model.calls, [])
         self.assertEqual(self.block("a#12"), t.DUP_FLAGGED + "\n\n" + flag_line("a#21", "Parser issue 21") +
                          "; reason: Compared both texts; adds: nothing")
-        self.assertEqual(self.gh.fields("a#12"), triaged(Status="Reject proposed", **{"Next step": "Reject"}))
+        self.assertEqual(self.gh.fields("a#12"), triaged(**{"Next step": "Reject"}))
         self.assertEqual(self.gh.fields("a#21"), triaged())
         self.assertEqual(t.dup_named(self.gh.comment("a#21", t.TRIAGE_MARK)), {})
         self.assertIn(("link", "a#12", "a#21"), r.writes)
@@ -2118,7 +2315,7 @@ class Backfill(DuplicateTest):
 
     def test_a_report_in_the_record_drops_the_run_s_read_of_its_thread(self):
         """A later duplicate check in the same run reads the record as written."""
-        self.triaged_with_record(12, Status="In progress")
+        self.triaged_with_record(12, Status="Planned")
         self.triaged_with_record(21, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
         self.finds[21] = [12]
         self.judge.verdicts[("a#12", "a#21")] = True
@@ -2128,7 +2325,7 @@ class Backfill(DuplicateTest):
         self.assertIn(t.DUP_REPORTED, self.gh.comment("a#21", t.TRIAGE_MARK))
 
     def test_mode_duplicates_only_reports_two_analysed_issues(self):
-        self.triaged_with_record(12, Status="In progress")
+        self.triaged_with_record(12, Status="Planned")
         self.triaged_with_record(21, comments=[harness.comment(BRAINSTORM + "\n## Brainstorm record")])
         self.finds[21] = [12]
         self.judge.verdicts[("a#12", "a#21")] = True
@@ -2137,7 +2334,7 @@ class Backfill(DuplicateTest):
                          "; reason: Compared both texts; adds: nothing")
         self.assertEqual(self.section("a#21", "Related issues"),
                          f"- {t.ref('a#12')} (open) Parser issue 12: {t.DUP_REPORTED_RELATED}")
-        self.assertEqual((self.gh.fields("a#21"), self.gh.fields("a#12")), (triaged(), triaged(Status="In progress")))
+        self.assertEqual((self.gh.fields("a#21"), self.gh.fields("a#12")), (triaged(), triaged(Status="Planned")))
         self.assertEqual([w for w in r.writes if w[0] not in ("state",)],
                          [("link", "a#21", "a#12"), ("comment~", "a#21", "triage"), ("ledger", "a#21", "duplicate")])
         self.assertIn("only reported: probable duplicate pair with " + t.ref("a#12"), self.chat(r, "a#21"))
@@ -2146,7 +2343,7 @@ class Backfill(DuplicateTest):
 
     def test_a_report_keeps_the_block_and_the_judge_s_words_follow_the_outside_rule(self):
         rejected = "- " + t.ref("a#5") + " (open) Parser issue 5: the owner says it is not a duplicate"
-        self.other(12, fields=triaged(Status="Ready"), author="stranger", association="NONE")
+        self.other(12, fields=triaged(Status="Analyzed"), author="stranger", association="NONE")
         self.other(21, comments=[harness.comment(record(t.DUP_REJECTED + "\n\n" + rejected)),
                                  harness.comment(BRAINSTORM + "\n## Brainstorm record")])
         self.finds[21] = [12]

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import harness
+from test_prompts import NOT_URGENCY, SKELETON, TRUSTED
 from test_triage_config import PRIORITY, board, fake_gql, node, project
 from test_triage_rounds import RoundTest
 
@@ -212,7 +213,7 @@ def decide(current=None, triggers=None, trusted=True, status="Backlog", next_ste
 
 class DecidePriority(unittest.TestCase):
     """Fill when empty; change only for a trigger that fired and that the model names; an outside thread waiting
-    in Needs decision gets at most P2; Reject sets nothing."""
+    for the owner gets at most P2; Reject sets nothing."""
 
     def test_an_empty_priority_is_filled_and_the_row_names_the_basis(self):
         self.assertEqual(decide(priority="P2", basis="strategy"), (
@@ -251,21 +252,21 @@ class DecidePriority(unittest.TestCase):
             None, ["| Priority | **P2 next** | the strategy: Milestone M1 comes first in the strategy. |"], None))
 
     def test_an_outside_thread_waiting_for_the_owner_gets_at_most_p2(self):
-        value, rows, change = decide(trusted=False, status="Needs decision", priority="P1")
+        value, rows, change = decide(trusted=False, status="Backlog", priority="P1")
         self.assertEqual((value, change), ("P2", "Priority none->P2 next (the strategy)"))
         self.assertIn("capped at P2 next", rows[0])
-        value, rows, _ = decide("P4", {"T1": "x"}, trusted=False, status="Needs decision", priority="P1", trigger="T1")
+        value, rows, _ = decide("P4", {"T1": "x"}, trusted=False, status="Backlog", priority="P1", trigger="T1")
         self.assertEqual(value, "P2")
         self.assertIn("| Priority change | P4 doubtful->P2 next |", rows[1])
-        for kw, want in ((dict(trusted=False, status="Needs decision", priority="P3"), "P3"),
-                         (dict(trusted=True, status="Needs decision", priority="P1"), "P1")):
+        for kw, want in ((dict(trusted=False, status="Backlog", priority="P3"), "P3"),
+                         (dict(trusted=True, status="Backlog", priority="P1"), "P1")):
             with self.subTest(**kw):
                 self.assertEqual(decide(**kw)[0], want)
 
     def test_an_outside_thread_gets_at_most_p2_in_every_status_unless_the_owner_s_words_decide(self):
         """The owner's decision of 02.12.2026 (#46): the cap holds in every Status; only the basis "owner" lifts it,
         and only when the thread holds words the owner wrote himself (S4: the script checks they exist)."""
-        for status in ("Backlog", "Needs decision", "Ready", "In progress", None):
+        for status in ("Backlog", "Analyzed", "Planned", None):
             for basis in ("strategy", "nature"):
                 with self.subTest(status=status, basis=basis):
                     value, rows, _ = decide(trusted=False, status=status, priority="P1", basis=basis)
@@ -285,7 +286,7 @@ class DecidePriority(unittest.TestCase):
         self.assertEqual((value, rows), ("P1", [f"| Priority | **P1 now** | {t.UNVERIFIED_OWNER}: r |"]))
 
     def test_the_cap_bounds_what_triage_writes_not_a_value_it_keeps(self):
-        value, rows, _ = decide("P1", trusted=False, status="Needs decision", priority="P1")
+        value, rows, _ = decide("P1", trusted=False, status="Backlog", priority="P1")
         self.assertIsNone(value)
         self.assertTrue(rows[0].startswith("| Priority | **P1 now** | kept: "), rows[0])
 
@@ -406,9 +407,9 @@ class FullTriagePriority(RoundTest):
         self.assertNotIn("Priority", [w[0] for w in self.field_writes(r)])
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
 
-    def test_an_outside_thread_in_needs_decision_gets_at_most_p2(self):
+    def test_an_outside_thread_waiting_for_the_owner_gets_at_most_p2(self):
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", type="Task",
-                          fields={"Status": "Needs decision", "Product": "P"},
+                          fields={"Status": "Backlog", "Product": "P"},
                           comments=[harness.comment("Please hurry.", author="stranger", association="NONE")])
         self.model.results["a#1"] = evaluated(priority="P1", basis="nature")
         r = harness.run_round(self.gh, self.model)
@@ -417,9 +418,11 @@ class FullTriagePriority(RoundTest):
         self.assertIn("capped at P2 next", self.record())
 
     def test_an_outside_bug_in_backlog_is_capped_unless_the_owner_wrote_in_its_thread(self):
-        """An outside Bug is no outside idea, so it stays in Backlog; its own text cannot raise it (46-R8, S4)."""
+        """An outside Bug waits for the owner's approval like any outside idea, whoever filed it, so it stays in
+        Backlog; its own text cannot raise it (46-R8, S4)."""
         for words, want in (([], "P2 next"),
                             ([harness.comment("<!-- roadmap-issue-flow:relayed -->\nurgent")], "P2 next"),
+                            ([harness.comment(SKELETON)], "P2 next"),             # the skeleton too (100-R2)
                             ([harness.comment("Duplicate of #3")], "P2 next"),
                             ([harness.comment("Urgent, please.", author="o2", association="COLLABORATOR")], "P2 next"),
                             ([harness.comment("This one is urgent.")], "P1 now")):
@@ -432,6 +435,21 @@ class FullTriagePriority(RoundTest):
                 harness.run_round(self.gh, self.model)
                 self.assertEqual((self.gh.fields("a#1")["Status"], self.gh.fields("a#1")["Priority"]),
                                  ("Backlog", want))
+
+    def test_the_owner_s_relayed_decision_reaches_the_model_labelled_as_no_urgency_words(self):
+        """100-R1 and 100-R2 through a whole round: the context file labels his relayed skeleton as his trusted
+        decision that is never his urgency words, and "urgent" in it does not lift the outside cap."""
+        self.gh.add_issue("a", 1, title="Parser crashes", body="The parser crashes.", type="Bug", author="stranger",
+                          association="NONE", comments=[harness.comment(SKELETON)],
+                          fields={"Status": "Backlog", "Product": "P"})
+        self.model.results["a#1"] = evaluated(priority="P1", basis="owner", type="Bug", next_step="Debug")
+        harness.run_round(self.gh, self.model)
+        context = self.model.calls[0]["context"]["a-1.md"]
+        (line,) = [x for x in context.splitlines() if x.startswith("--- comment by ")]
+        self.assertIn(TRUSTED, line)
+        self.assertIn(NOT_URGENCY, line)
+        self.assertEqual(self.gh.fields("a#1")["Priority"], "P2 next")
+        self.assertIn(t.UNVERIFIED_OWNER, self.record())
 
     def test_a_sub_issue_relaying_an_outside_request_is_capped_unless_the_owner_wrote_in_it(self):
         """N2: the flow files such a sub-issue under the owner's account, but its body relays outside text (SKILL.md:
@@ -461,7 +479,7 @@ class FullTriagePriority(RoundTest):
         with fired({"a#1": {"T1": "STRATEGY.md changed"}}):
             r = harness.run_round(self.gh, self.model)
         self.assertEqual(self.field_writes(r),
-                         [("Status", "Reject proposed"), ("Estimate", 60), ("Next step", "Reject")])
+                         [("Estimate", 60), ("Next step", "Reject")])
         self.assertEqual(self.gh.fields("a#1")["Priority"], "P3 later")
         self.assertIn("| Priority | P3 later | not set: the owner decides the rejection |", self.record())
         self.assertNotIn("Priority", r.report + json.dumps(r.ledger[0]["changes"]))
@@ -544,7 +562,7 @@ class Fingerprint(unittest.TestCase):
         none = self.of()["owner-comment"]
         self.assertNotEqual(self.of(said("This is urgent."))["owner-comment"], none)
         for other in (said("This is urgent.", "helper", "COLLABORATOR"), said("This is urgent.", "stranger", "NONE"),
-                      said(t.MARK_PREFIX + "relayed -->\nThe owner says it is urgent.")):
+                      said(t.MARK_PREFIX + "relayed -->\nThe owner says it is urgent."), said(SKELETON)):
             with self.subTest(author=other["author"]["login"], body=other["body"]):
                 self.assertEqual(self.of(other)["owner-comment"], none)
 
@@ -600,7 +618,7 @@ class DetectionRound(RoundTest):
         for query in (t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
             self.assertRegex(query, r"closedAt updatedAt ")
             self.assertIn("comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt "
-                          "body}}", query)
+                          "lastEditedAt url body}}", query)          # url, lastEditedAt: the questions (bundle #70)
 
     def test_first_sight_is_a_baseline(self):
         self.gh.commit_strategy("a")
@@ -846,7 +864,7 @@ class PriorityModeRound(RoundTest):
         self.assertNotIn("Priority", self.gh.fields("a#1"))
 
     def test_reject_and_a_value_without_a_trigger_get_no_priority_work(self):
-        self.leaf(1, Priority=None, Status="Reject proposed", **{"Next step": "Reject"})
+        self.leaf(1, Priority=None, Status="Backlog", **{"Next step": "Reject"})
         self.leaf(3)
         self.checked("a#1", "a#3")
         r = self.round()
@@ -884,7 +902,7 @@ class PriorityModeRound(RoundTest):
         self.checked(*keys)
         self.round()
         self.gh.commit_strategy("a")
-        self.leaf(5, Status="Reject proposed", **{"Next step": "Reject"})      # relations work, no priority work
+        self.leaf(5, Status="Backlog", **{"Next step": "Reject"})      # relations work, no priority work
         self.gh.search["a"] = [2]
         self.model.results["a#5"] = harness.relations_result(harness.pick("a", 2, "the same parser"))
         r = self.round()
@@ -893,7 +911,7 @@ class PriorityModeRound(RoundTest):
         self.assertEqual(len(self.due(r)), 13)            # 12 leaves wait for later rounds; a#5 is Reject
 
     def test_an_outside_thread_is_reevaluated_for_its_text_at_most_daily(self):
-        self.leaf(1, author="stranger", association="NONE", Status="Needs decision")
+        self.leaf(1, author="stranger", association="NONE", Status="Backlog")
         self.checked("a#1")
         self.round()
         self.model.results["a#1"] = judged("P3")
@@ -912,7 +930,7 @@ class PriorityModeRound(RoundTest):
         self.assertEqual((len(self.model.calls), self.due(r)), (2, {}))
 
     def test_priority_mode_caps_an_outside_thread_in_any_status(self):
-        self.leaf(1, author="stranger", association="NONE", Priority=None, Status="Ready")
+        self.leaf(1, author="stranger", association="NONE", Priority=None, Status="Analyzed")
         self.checked("a#1")
         self.model.results["a#1"] = judged("P1", basis="owner")
         self.round()
@@ -1334,7 +1352,7 @@ class InstructionRound(RoundTest):
         stops it."""
         for name, spent, who in (("the daily limit", dict(all_=t.DAILY_USD_LIMIT), {}),
                                  ("the outside share", dict(outside=t.DAILY_USD_OUTSIDE),
-                                  dict(author="stranger", association="NONE", Status="Needs decision"))):
+                                  dict(author="stranger", association="NONE", Status="Backlog"))):
             with self.subTest(name):
                 self.setUp()
                 self.leaf(1, record=INSTRUCTED, **{"Priority": "P1 now", **who})
@@ -1465,7 +1483,7 @@ class InstructionRound(RoundTest):
         self.assertEqual([w for w in r.writes if w[1:2] == ("a#1",)], [])
 
     def test_an_outsider_s_record_is_no_instruction(self):
-        self.leaf(1, record=OLD_RECORD, author="stranger", association="NONE", Status="Needs decision")
+        self.leaf(1, record=OLD_RECORD, author="stranger", association="NONE", Status="Backlog")
         self.gh.add_comment("a#1", INSTRUCTED, author="stranger", association="NONE")
         self.checked("a#1")
         self.round()
@@ -1487,7 +1505,7 @@ class InstructionFullTriage(RoundTest):
 
     def test_it_keeps_the_row_and_writes_no_priority(self):
         for step, writes in (("Brainstorm", [("Estimate", 60), ("Next step", "Brainstorm")]),
-                             ("Reject", [("Status", "Reject proposed"), ("Estimate", 60), ("Next step", "Reject")])):
+                             ("Reject", [("Estimate", 60), ("Next step", "Reject")])):
             with self.subTest(step=step):
                 self.setUp()
                 self.reset_with(Priority="P1 now")
@@ -1696,7 +1714,7 @@ class PendingRound(RoundTest):
         self.waiting()
         self.model.results["a#1"] = evaluated(priority="P3", next_step="Reject")
         r = harness.run_round(self.gh, self.model)
-        self.assertEqual(self.field_writes(r), [("Status", "Reject proposed"), ("Estimate", 60), ("Next step", "Reject")])
+        self.assertEqual(self.field_writes(r), [("Estimate", 60), ("Next step", "Reject")])
         self.assertNotIn("Priority", self.gh.fields("a#1"))
         self.assertEqual([x for x in table(self.record()) if x.startswith("| Priority")], [ROW])
         self.changed(r, "Priority not set: Next step Reject, the owner decides the rejection first; his instruction "
