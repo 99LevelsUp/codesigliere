@@ -85,13 +85,11 @@ def _owner_query(selection, args="$owner:String!,$n:Int!"):
 
 # the script's DISCOVER_Q reads only ids and names; the snapshot and restore need every attribute
 OPTIONS_Q = _owner_query(_OPTIONS_SEL)
-# the newest changes of an issue's fields in its timeline (from GitHub's GraphQL schema reference; not yet run against
-# GitHub): restore reverts the flag only while the newest change of Question is the event of the migration's own write
-_FIELD_EVENT = "id createdAt issueField{... on IssueFieldCommon{name}}"
-FLAG_EVENTS_Q = ("query($id:ID!){node(id:$id){... on Issue{timelineItems(last:50,itemTypes:[ISSUE_FIELD_ADDED_EVENT,"
-                 "ISSUE_FIELD_CHANGED_EVENT,ISSUE_FIELD_REMOVED_EVENT]){nodes{__typename "
-                 f"... on IssueFieldAddedEvent{{{_FIELD_EVENT}}} ... on IssueFieldChangedEvent{{{_FIELD_EVENT}}} "
-                 f"... on IssueFieldRemovedEvent{{{_FIELD_EVENT}}}}}}}}}}}}}")
+# the flag's changes in an issue's timeline come from the contract (flow_contract.flag_events): restore reverts the flag
+# only while the newest change of Question is the event of the migration's own write. GitHub records that event a
+# moment after the mutation returns (ev3-cockpit#51 on 04.12.2026: the move read the timeline at once and found
+# nothing), so the move reads it up to FLAG_EVENT_READS times, PACE_S apart, until a new event shows up.
+FLAG_EVENT_READS = 5
 ITEMS_Q = None             # needs the contract's FIELD_VALUES: bind() builds it
 
 t = fc = None              # the triage script and the park contract, bound by bind()
@@ -196,10 +194,20 @@ def name(v):
 
 def flag_event(issue_id):
     """The id of the newest change of the flag field (Question) in an issue's timeline, or None without one."""
-    nodes = ((((t.gql(FLAG_EVENTS_Q, id=issue_id) or {}).get("node") or {}).get("timelineItems") or {}).get("nodes")
-             or ())
-    mine = [n for n in nodes if ((n or {}).get("issueField") or {}).get("name") == fc.FLAG_FIELD]
+    mine = fc.flag_events(t.gql, issue_id)
     return mine[-1]["id"] if mine else None
+
+
+def new_flag_event(issue_id, before):
+    """The id of the flag change the write just made: the newest one once it differs from before (the newest one
+    before the write), read up to FLAG_EVENT_READS times; None when it never showed up."""
+    for i in range(FLAG_EVENT_READS):
+        if i:
+            sleep(PACE_S)
+        now = flag_event(issue_id)
+        if now and now != before:
+            return now
+    return None
 
 
 # files and writes
@@ -555,10 +563,11 @@ def execute(run, p, b, plan):
         append(MOVES, dict(entry, write="record", comment=plan.comment, before=plan.before, wrote=plan.body))
         paced(t.patch_comment, issue, plan.comment, plan.body)
     if plan.flag and b["flag"] is not True:
+        before = flag_event(b["issue"])
         append(MOVES, dict(entry, write="flag", before=b["flag"], wrote=True))
         paced(fc.set_flag, t.gql, b["issue"], *p.question(b["repo"]))
         # the timeline event of this write: restore reverts the flag only while it is still the newest change
-        append(MOVES, dict(entry, flag_event=flag_event(b["issue"])))
+        append(MOVES, dict(entry, flag_event=new_flag_event(b["issue"], before)))
     for field, target, now in (("Status", plan.status, b["status"]), ("Next step", plan.next_step, b["next"])):
         if target and target != name(now):
             append(MOVES, dict(entry, write=field, before=now, wrote={"id": p.options[field][target], "name": target}))
@@ -649,8 +658,15 @@ def written(run):
 
 def flag_by_migration(events, key, b):
     """Whether the item's flag is the one move set: it is set, and its newest change in the timeline is the event of
-    move's write (a flag cleared and set again since, by hand or by a step's park, is not)."""
-    return b["flag"] is True and events.get(key) is not None and flag_event(b["issue"]) == events[key]
+    move's write (a flag cleared and set again since, by hand or by a step's park, is not). A move that logged no
+    event (a log written before the move waited for it) counts while the timeline holds one change of the flag, a
+    set: the snapshot had no flag, so that set is the move's and nothing changed it since."""
+    if b["flag"] is not True or key not in events:
+        return False
+    if events[key] is not None:
+        return flag_event(b["issue"]) == events[key]
+    mine = fc.flag_events(t.gql, b["issue"])
+    return len(mine) == 1 and mine[0].get("__typename") in fc.FLAG_SET_EVENTS
 
 
 def cmd_diff(run):

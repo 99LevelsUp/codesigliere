@@ -57,8 +57,8 @@ class GraphQLShape(unittest.TestCase):
         self.assertGreater(seen, 5)
 
     def test_flag_events_query_is_complete(self):
-        migrate = load("migrate_shape2", os.path.join(ROOT, "tools", "migrate-status-model.py"))
-        self.assertTrue(balanced(migrate.FLAG_EVENTS_Q))
+        contract = load("flow_contract_shape2", os.path.join(SCRIPTS, "flow_contract.py"))
+        self.assertTrue(balanced(contract.FLAG_EVENTS_Q))
 
 
 if __name__ == "__main__":
