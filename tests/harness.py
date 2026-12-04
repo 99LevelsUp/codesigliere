@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import types
+from datetime import datetime
 from unittest import mock
 from urllib.parse import unquote
 
@@ -268,10 +269,18 @@ class FakeGitHub:
         if bump_issue:
             issue["updated_at"] = c["updated"]
 
-    def flag_by_hand(self, key, on, actor=None):
-        """A person sets (on True) or clears the flag of an issue in the UI; GitHub bumps the issue's updated_at."""
+    def flag_by_hand(self, key, on, actor=None, bump_issue=True):
+        """A person sets (on True) or clears the flag of an issue in the UI; GitHub bumps the issue's updated_at.
+        bump_issue False: its updated_at stays, as it might on GitHub (not verified), and only the flag changes."""
         issue = self.issues[key]
-        issue["updated_at"] = self._flag(issue, on, actor or self.owners[issue["repo"]])
+        stamp = self._flag(issue, on, actor or self.owners[issue["repo"]])
+        if bump_issue:
+            issue["updated_at"] = stamp
+
+    def now(self):
+        """The fake's clock as an aware datetime, a tick later than every stamp before it (for the script's utc_now,
+        so a decision stamp and the comments around it are ordered as written)."""
+        return datetime.fromisoformat(self._tick().replace("Z", "+00:00"))
 
     def board_edit(self, key, field, value, timed=True):
         """A person sets a project field on the board (the issue's own updated_at stays). timed False: GitHub gives no

@@ -558,6 +558,30 @@ class KeptDecline(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(fc.decline_holds(body, self.TITLE, self.BODY))
 
+    def test_the_non_approval_lines_read_as_ktd8_says(self):
+        """10A and 6th 1A: an outside idea whose question the owner cleared by hand is not approved; a second time,
+        while his decline of the Reject holds, it is left in Next step Reject for him to close by hand. The
+        questioner's daily summary lists the second kind while its digest matches (66-R8: one reading)."""
+        digest = fc.text_digest(self.TITLE, self.BODY)
+        self.assertEqual(fc.not_approved_line("04.12.2026"), "- Outside idea not approved on 04.12.2026 (flag "
+                                                             "cleared by hand); not taken into any step")
+        again = fc.not_approved_again_line("04.12.2026", digest)
+        self.assertEqual(again, f"- Outside idea not approved again on 04.12.2026 (flag cleared by hand) while the "
+                                f"Reject decline holds (digest {digest}); left in Next step Reject without the flag "
+                                "for the owner to close by hand")
+        for bad in (lambda: fc.not_approved_line("4.12.2026"), lambda: fc.not_approved_again_line("04.12.2026", "x"),
+                    lambda: fc.not_approved_again_line("4.12.2026", digest)):
+            with self.assertRaises(ValueError):
+                bad()
+        kept = kept_record(self.decline(), again)
+        self.assertTrue(fc.not_approved_again_holds(kept, self.TITLE, self.BODY))
+        self.assertFalse(fc.not_approved_again_holds(kept, self.TITLE, self.BODY + " Edited."))
+        self.assertFalse(fc.not_approved_again_holds(kept_record(fc.not_approved_line("04.12.2026")), self.TITLE,
+                                                     self.BODY))
+        self.assertFalse(fc.not_approved_again_holds(f"{TRIAGE}\n\n### Related issues\n\n{again}", self.TITLE,
+                                                     self.BODY))
+        self.assertFalse(fc.not_approved_again_holds(None, self.TITLE, self.BODY))
+
     def test_the_letters_of_the_script_built_questions(self):
         """⭐ goes on close for a Reject and on approve for an outside idea (7A); the letters say which answer is
         which, for triage's guards and the questioner's closing."""

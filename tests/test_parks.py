@@ -5,6 +5,7 @@ fifth round (69-R5, 69-R6, 69-R8, 69-R3, 66-R1, 66-R2).
 
 Standard library only: python3 -m unittest discover -s tests
 """
+import os
 import re
 import unittest
 from datetime import datetime, timezone
@@ -24,16 +25,16 @@ REASON_11A = "the owner declined the Reject; the brainstorm analyses the issue"
 FLAG_WAITING = re.compile(r"^\| Flag \| Waiting \(set by triage\) \| (.+) \|$", re.M)
 
 
-def old_record(next_step, kept=(), block=None):
+def old_record(next_step, kept=(), block=None, at=EARLY):
     """A triage record of the owner's account as an earlier round left it: its Decisions table with next_step, the kept
-    decisions, and block (script-built questions) stamped EARLY as its last section."""
+    decisions, and block (script-built questions) stamped at (default EARLY) as its last section."""
     row = (f"| Flag | Waiting (set by triage) | {t.FLAG_WHY} (asked about the title and body with digest "
            f"{fc.text_digest(TITLE, BODY)}) |") if block else ""
     body = t.render_full({"trusted": True}, R(next_step=next_step), [], ["seed"], [], "", flag_row=row)
     if kept:
         body = body.replace("\n\n### Label contradictions", "\n\n### Owner decisions kept\n\n" + "\n".join(kept) +
                             "\n\n### Label contradictions", 1)
-    return body + ("\n\n" + fc.render_decision(block, EARLY) if block else "")
+    return body + ("\n\n" + fc.render_decision(block, at) if block else "")
 
 
 def stamp_time(body):
@@ -427,6 +428,374 @@ class WithoutTheField(ParkTest):
         self.assertNotIn("| Flag | not set", self.record())
         third = harness.run_round(self.gh, self.model)
         self.assertEqual(self.mine(third), [])
+
+
+TODAY = datetime.now().strftime("%d.%m.%Y")
+DIGEST = fc.text_digest(TITLE, BODY)
+SETTLED = [("comment~", "a#1", "triage"), ("ledger", "a#1", "settlement")]
+
+
+class SettleTest(ParkTest):
+    """Chains as on GitHub: the script parks the question itself (its decision stamps come from the fake's clock, so
+    the owner's later comments are later), then the owner answers and the round settles it."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(t, "utc_now", self.gh.now))
+        self.model.results["a#1"] = R(next_step="Reject")
+
+    def triage_comment(self, key="a#1"):
+        return [c for c in self.gh.issue(key)["comments"] if c["body"].startswith(t.TRIAGE_MARK)][-1]
+
+    def relay(self, letter, key="a#1"):
+        """The owner's answer to the question in key's triage record, relayed in the skeleton; returns its link."""
+        rec = self.triage_comment(key)
+        q = fc.parse_decision(rec["body"])[0][0]
+        self.gh.add_comment(key, fc.render_relayed({
+            "record": url(key, rec), "stamp": fc.decision_stamp(rec["body"], {"createdAt": rec["created"]}),
+            "answers": [{"q": 1, "letter": letter, "title": [o["title"] for o in q["options"] if o["letter"] == letter][0],
+                         "channel": "Telegram", "date": "04.12.2026", "sender": "4242", "meaning": "As answered."}]}))
+        return url(key, self.gh.issue(key)["comments"][-1])
+
+    def own(self, text, key="a#1"):
+        self.gh.add_comment(key, text)
+        return url(key, self.gh.issue(key)["comments"][-1])
+
+    def full_calls(self):
+        return [c["keys"] for c in self.model.calls if c["mode"] == "full"]
+
+    def reject_park(self, **kw):
+        self.issue(**kw)
+        harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "reject", "Reject")
+
+    def idea_park(self, *ns):
+        for n in ns or (1,):
+            self.issue(n, author="stranger", association="NONE", type="Feature")
+            self.model.results[f"a#{n}"] = R(type="Feature", next_step="Brainstorm")
+        harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "outside-idea", "Triage")
+
+    def settle(self, *args):
+        """A round that settles but asks the model nothing (a normal round goes on with the re-triage)."""
+        return harness.run_round(self.gh, self.model, "--max", "0", *args)
+
+    def row(self, key="a#1"):
+        return t.next_row(self.record(key))[1]
+
+    def assertQuiet(self, key="a#1"):
+        """Two more rounds re-triage nothing and write no flag, Next step or record on key."""
+        calls = len(self.full_calls())
+        for _ in range(2):
+            r = harness.run_round(self.gh, self.model)
+            self.assertEqual([w for w in self.mine(r, key) if w[0] in ("flag", "field", "comment~", "comment+")], [])
+        self.assertEqual(len(self.full_calls()), calls)
+
+
+class RejectSettled(SettleTest):
+    """69-R5 (N14A, 9A), 66-R4, KTD7, KTD8: the owner's answer to triage's Reject moves the issue on without the model:
+    the record first (the kept line and its Next step row), then the flag, then Next step Triage last; a full
+    re-triage runs once."""
+
+    def test_a_relayed_decline_is_kept_and_the_re_triage_runs_once(self):
+        self.reject_park()
+        answer = self.relay(fc.REJECT_DECLINE)
+        r = self.settle()
+        self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", False), ("field", "a#1", "Next step", "Triage")])
+        self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, answer, DIGEST)])
+        self.assertEqual((self.row(), self.gh.fields("a#1")["Next step"]), ("Triage", "Triage"))    # a complete park
+        self.assertEqual(r.state["park_pending"], {})
+        self.assertIn("a#1 [triage]", r.report)
+        harness.run_round(self.gh, self.model)                  # the full re-triage: the model's Reject becomes 11A
+        self.assertEqual(len(self.full_calls()), 2)
+        self.assertNotParked("a#1", "Brainstorm")
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+        self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, answer, DIGEST)])
+        self.assertQuiet()
+
+    def test_a_flag_cleared_by_hand_is_a_decline_also_without_a_stamp_change(self):
+        self.reject_park()
+        self.settle()                         # remembers the issue as it is after the park
+        self.gh.flag_by_hand("a#1", False, bump_issue=False)
+        r = self.settle()
+        self.assertEqual(self.mine(r), SETTLED + [("field", "a#1", "Next step", "Triage")])
+        self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, url("a#1", self.triage_comment()),
+                                                                        DIGEST)])
+
+    def test_a_settled_reject_is_settled_once(self):
+        """The record's Next step row is Reject only until the settlement: a later edit of the text rewrites nothing
+        before the re-triage."""
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        self.settle()
+        body = self.record()
+        self.gh.edit_issue("a#1", body=BODY + " Also in strings.")
+        self.assertEqual(self.mine(self.settle()), [])
+        self.assertEqual(self.record(), body)
+
+    def test_a_flag_holds_next_step_triage_whoever_set_it(self):
+        """KTD5: Next step Triage with the flag set waits, also without a question of triage's own; once the flag is
+        cleared the full re-triage runs."""
+        self.issue(fields={"Estimate": 60, "Next step": "Triage"}, flag=True,
+                   comments=[harness.comment(old_record("Triage"))])
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(self.full_calls(), [])
+        self.gh.flag_by_hand("a#1", False)
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(len(self.full_calls()), 1)
+
+    def test_a_later_step_s_question_is_not_triage_s_to_settle(self):
+        """KTD7: once a step asked its own question, the flag and the owner's words answer that step, not triage's
+        older Reject (the twin without the step's record is the hand-clear above)."""
+        self.reject_park()
+        self.gh.add_comment("a#1", t.BRAINSTORM_MARK + "\n## Brainstorm paused (04.12.2026, Codesigliere)\n\nAnalysis."
+                            "\n\n" + fc.render_decision(fc.outside_idea_block(), self.gh.now()).replace(
+                                "Kind: outside-idea\n", ""))
+        self.gh.flag_by_hand("a#1", False)
+        self.assertEqual(self.mine(self.settle()), [])
+        self.assertEqual((self.gh.fields("a#1")["Next step"], fc.kept_lines(self.record())), ("Reject", []))
+
+    def test_an_answer_about_an_earlier_text_sends_it_to_triage_without_a_decline(self):
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        self.gh.edit_issue("a#1", body=BODY + " Also in strings.")
+        self.settle()
+        self.assertEqual((self.gh.fields("a#1")["Next step"], fc.kept_lines(self.record())), ("Triage", []))
+        self.assertIn(t.REASON_CHANGED, self.record())
+
+    def test_only_an_own_comment_after_the_question_settles_it(self):
+        self.reject_park(comments=[harness.comment("The parser should keep comments.")])
+        self.assertEqual(self.mine(self.settle()), [])            # his comment before the question
+        own = self.own("Keep it, I still need the old parser.")
+        r = self.settle()
+        self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", False), ("field", "a#1", "Next step", "Triage")])
+        self.assertEqual(fc.kept_lines(self.record()), [])          # not by itself a decline (9A)
+        self.assertIn(own, t.next_row(self.record())[2])
+
+    def test_the_re_triage_after_an_own_comment_reads_his_words(self):
+        """9A: a drop of Reject is his decline, kept with a link to his comment; a kept Reject asks again citing it."""
+        for step in ("Brainstorm", "Reject"):
+            with self.subTest(step=step):
+                self.setUp()
+                self.reject_park()
+                own = self.own("This still happens with the new parser.")
+                self.model.results["a#1"] = R(next_step=step)
+                harness.run_round(self.gh, self.model)            # settles, then re-triages in the same round
+                self.assertEqual(len(self.full_calls()), 2)
+                if step == "Brainstorm":
+                    self.assertNotParked("a#1", "Brainstorm")
+                    self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, own, DIGEST)])
+                else:
+                    self.assertParked("a#1", "reject", "Reject")
+                    self.assertIn(own, FLAG_WAITING.search(self.record()).group(1))
+                    self.assertEqual(fc.kept_lines(self.record()), [])
+
+    def test_a_confirmed_reject_or_a_closed_idea_waits_for_the_session(self):
+        """75-R1 in PR1: a session closes on the owner's word; triage writes nothing."""
+        for park, letter in (("reject", fc.REJECT_CLOSE), ("idea", fc.OUTSIDE_CLOSE)):
+            with self.subTest(park=park):
+                self.setUp()
+                self.reject_park() if park == "reject" else self.idea_park()
+                self.relay(letter)
+                self.assertEqual(self.mine(self.settle()), [])
+                self.assertIs(self.gh.issue("a#1")["flag"], True)
+
+    def test_a_hand_clear_while_the_park_is_pending_is_no_decline(self):
+        """KTD4: a park whose flag write failed is not complete, so its empty flag is no hand-clear; once the park is
+        finished, the owner's hand-clear is his decline."""
+        self.issue(fields={"Estimate": 60, "Next step": "Reject"}, comments=[harness.comment(old_record("Reject"))])
+        self.gh.fail("mutation:setIssueFieldValue", "GraphQL: something went wrong")
+        harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertEqual((self.row(), self.gh.fields("a#1")["Next step"]), ("Reject", "Reject"))
+        r = self.settle()
+        self.assertIn("a#1", r.state["park_pending"])
+        self.assertEqual((self.gh.fields("a#1")["Next step"], fc.kept_lines(self.record())), ("Reject", []))
+        self.gh.faults.clear()
+        harness.run_round(self.gh, self.model, "--only", "a#1")   # a forced re-triage reads no decline either
+        self.assertParked("a#1", "reject", "Reject")
+        self.assertEqual(fc.kept_lines(self.record()), [])
+        self.gh.flag_by_hand("a#1", False)
+        self.settle()
+        self.assertEqual((self.gh.fields("a#1")["Next step"], len(fc.kept_lines(self.record()))), ("Triage", 1))
+
+    def test_an_interrupted_settlement_is_finished_without_reading_the_answer_again(self):
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        self.gh.fail("item-edit", "GraphQL: something went wrong", times=2)    # and finish_parks of the same round
+        first = self.settle()
+        self.assertEqual(self.gh.fields("a#1")["Next step"], "Reject")
+        self.assertIn("a#1", first.state["park_pending"])
+        r = self.settle()
+        self.assertEqual(self.mine(r), [("ledger", "a#1", "triage"), ("field", "a#1", "Next step", "Triage")])
+        self.assertEqual(r.state["park_pending"], {})
+        self.assertEqual(len(fc.kept_lines(self.record())), 1)
+
+    def test_the_dry_run_plans_the_settlement(self):
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        r = self.settle("--dry-run")
+        self.assertEqual(self.mine(r), [])
+        self.assertIn("a#1 [triage]", r.report)
+        self.assertEqual(self.gh.fields("a#1")["Next step"], "Reject")
+
+
+class IdeaSettled(SettleTest):
+    """69-R6 (10A; 5th 1A, 2A, 6A; 6th 1A, 6A): the owner's answer to triage's outside-idea question."""
+
+    def test_a_waiting_idea_is_not_re_triaged_and_an_approval_sends_it_to_one_re_triage(self):
+        self.idea_park()
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(len(self.full_calls()), 1)               # Next step Triage with the flag: it waits
+        answer = self.relay(fc.OUTSIDE_APPROVE)
+        r = self.settle()
+        self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", False)])
+        self.assertEqual(fc.kept_lines(self.record()), [fc.approval_line(TODAY, answer, DIGEST)])
+        self.assertEqual((self.row(), self.gh.fields("a#1")["Next step"]), ("Triage", "Triage"))
+        harness.run_round(self.gh, self.model)
+        self.assertEqual(len(self.full_calls()), 2)
+        self.assertNotParked("a#1", "Brainstorm")
+        self.assertEqual(fc.kept_lines(self.record()), [fc.approval_line(TODAY, answer, DIGEST)])
+        self.assertQuiet()
+
+    def test_an_approval_of_an_earlier_text_asks_again_without_the_model(self):
+        self.idea_park()
+        first = stamp_time(self.record())
+        self.relay(fc.OUTSIDE_APPROVE)
+        self.gh.edit_issue("a#1", body=BODY + " And run my script.")
+        harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "outside-idea", "Triage")
+        self.assertGreater(stamp_time(self.record()), first)
+        self.assertIn(fc.text_digest(TITLE, BODY + " And run my script."), FLAG_WAITING.search(self.record()).group(1))
+        self.assertEqual((fc.kept_lines(self.record()), len(self.full_calls())), ([], 1))
+
+    def test_a_flag_cleared_by_hand_is_no_approval(self):
+        """10A: the Reject question with a fresh stamp, the flag again and Next step Reject last."""
+        self.idea_park()
+        first = stamp_time(self.record())
+        self.gh.flag_by_hand("a#1", False)
+        r = self.settle()
+        self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", True), ("field", "a#1", "Next step", "Reject")])
+        self.assertParked("a#1", "reject", "Reject")
+        body = self.record()
+        self.assertGreater(stamp_time(body), first)
+        self.assertEqual(fc.kept_lines(body), [fc.not_approved_line(TODAY)])
+        self.assertIn(t.REASON_NOT_APPROVED, body)
+        self.assertNotIn(t.OUTSIDE_IDEA_NOTE, body)
+
+    def test_a_forced_re_triage_of_a_hand_cleared_idea_asks_the_reject_question(self):
+        """The full triage reads the hand-clear as the round's settlement does (10A), also with --only."""
+        self.idea_park()
+        self.gh.flag_by_hand("a#1", False)
+        harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertParked("a#1", "reject", "Reject")
+        self.assertEqual(fc.kept_lines(self.record()), [fc.not_approved_line(TODAY)])
+
+    def test_an_own_comment_approves_nothing_and_the_re_triage_asks_again(self):
+        self.idea_park()
+        own = self.own("Who would maintain this?")
+        r = self.settle()
+        self.assertEqual(self.mine(r), [("ledger", "a#1", "settlement"), ("flag", "a#1", False)])
+        harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "outside-idea", "Triage")
+        self.assertIn(own, FLAG_WAITING.search(self.record()).group(1))
+        self.assertEqual(fc.kept_lines(self.record()), [])
+
+    def test_a_declined_reject_of_an_idea_not_approved_asks_the_idea_question_again(self):
+        """5th 1A: after the 10A Reject, his decline (relayed, by hand, or a re-triage that drops Reject after his own
+        comment) leads to no step but the outside-idea question with a fresh stamp; 6th 1A: a second hand-clear while
+        that decline holds leaves Next step Reject without a question or the flag, and nothing more."""
+        for how in ("relayed", "hand", "comment"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.idea_park()
+                self.gh.flag_by_hand("a#1", False)
+                self.settle()
+                first = stamp_time(self.record())
+                link = {"relayed": lambda: self.relay(fc.REJECT_DECLINE),
+                        "hand": lambda: self.gh.flag_by_hand("a#1", False) or url("a#1", self.triage_comment()),
+                        "comment": lambda: self.own("Keep it open for now.")}[how]()
+                harness.run_round(self.gh, self.model)
+                self.assertParked("a#1", "outside-idea", "Triage")
+                self.assertGreater(stamp_time(self.record()), first)
+                kept = [fc.not_approved_line(TODAY), fc.decline_line(TODAY, link, DIGEST)]
+                self.assertEqual(fc.kept_lines(self.record()), kept)
+                self.gh.flag_by_hand("a#1", False)
+                r = self.settle()
+                self.assertEqual(self.mine(r), SETTLED + [("field", "a#1", "Next step", "Reject")])
+                self.assertNotParked("a#1", "Reject")
+                self.assertEqual(fc.kept_lines(self.record()), kept + [fc.not_approved_again_line(TODAY, DIGEST)])
+                self.assertIn(t.REASON_NOT_APPROVED_AGAIN, self.record())
+                self.assertQuiet()
+
+    def approved(self):
+        """Ideas a#1 and a#3 the owner approved, taken into the flow by the re-triage."""
+        self.idea_park(1, 3)
+        for key in ("a#1", "a#3"):
+            self.relay(fc.OUTSIDE_APPROVE, key)
+        harness.run_round(self.gh, self.model)
+        self.assertNotParked("a#1", "Brainstorm")
+
+    def test_an_approved_idea_whose_text_changes_is_asked_again_without_the_model(self):
+        """5th 6A: looked at every round, script only; an unchanged one is left alone."""
+        self.approved()
+        line = fc.kept_lines(self.record())[0]
+        calls = len(self.full_calls())
+        self.gh.edit_issue("a#1", body=BODY + " Edited by its author.")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", True), ("field", "a#1", "Next step", "Triage")])
+        self.assertParked("a#1", "outside-idea", "Triage")
+        self.assertIn(t.OUTSIDE_IDEA_NOTE, self.record())
+        self.assertEqual(fc.kept_lines(self.record()), [fc.supersede_approval(line)])
+        self.assertEqual((self.mine(r, "a#3"), len(self.full_calls())), ([], calls))
+        self.assertQuiet()
+
+    def test_an_idea_a_step_returned_to_triage_is_asked_again(self):
+        """6th 6A: the step found the approval stale and set Next step Triage; the next round asks again, by the
+        script when it sees the edit, by the full re-triage when its baseline came after the edit."""
+        for lost in (False, True):
+            with self.subTest(lost_state=lost):
+                self.setUp()
+                self.approved()
+                calls = len(self.full_calls())
+                self.gh.edit_issue("a#1", body=BODY + " Edited by its author.")
+                if lost:
+                    os.unlink(t.STATE)
+                    self.settle()                              # a baseline only
+                self.gh.board_edit("a#1", "Next step", "Triage")
+                harness.run_round(self.gh, self.model)
+                self.assertParked("a#1", "outside-idea", "Triage")
+                self.assertEqual(len(self.full_calls()), calls + lost)
+
+
+class SettledWithoutTheField(SettleTest):
+    """69-R3, KTD6: where the repository has no field Question, an answer on GitHub still settles the question; an
+    open question waits without the model, also after a lost state.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.issue_fields["a"] = []
+
+    def test_an_own_comment_settles_a_park_without_the_flag(self):
+        self.issue()
+        first = harness.run_round(self.gh, self.model)
+        self.assertEqual(first.state["parks_unflagged"], {"a#1": "reject"})
+        own = self.own("Keep it, please.")
+        r = harness.run_round(self.gh, self.model)                # settled, then re-triaged: Reject again
+        self.assertEqual(len(self.full_calls()), 2)
+        self.assertIn("| Flag | not set: issue field Question missing in a |", self.record())
+        self.assertIn(own, self.record())
+        self.assertEqual((self.gh.fields("a#1")["Next step"], r.state["parks_unflagged"]), ("Reject", {"a#1": "reject"}))
+
+    def test_an_open_question_without_the_flag_waits_after_a_lost_state(self):
+        self.issue(author="stranger", association="NONE", type="Feature")
+        self.model.results["a#1"] = R(type="Feature", next_step="Brainstorm")
+        harness.run_round(self.gh, self.model)
+        body = self.record()
+        self.assertEqual(self.gh.fields("a#1")["Next step"], "Triage")
+        os.unlink(t.STATE)
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual((len(self.full_calls()), self.record()), (1, body))
+        self.assertEqual(r.state["parks_unflagged"], {"a#1": "outside-idea"})
 
 
 if __name__ == "__main__":

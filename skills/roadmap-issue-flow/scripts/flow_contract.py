@@ -523,6 +523,39 @@ def decline_holds(record_body, title, body):
     return any(m and m[3] == digest for m in map(DECLINE_RE.fullmatch, kept_lines(record_body)))
 
 
+# the owner cleared the flag of triage's outside-idea question by hand: no approval (10A); while his decline of the
+# Reject holds, the idea waits in Next step Reject without a question or the flag (sixth round 1A)
+NOT_APPROVED_RE = re.compile(r"- Outside idea not approved on (\d\d\.\d\d\.\d{4}) \(flag cleared by hand\); not taken "
+                             r"into any step")
+NOT_APPROVED_AGAIN_RE = re.compile(
+    r"- Outside idea not approved again on (\d\d\.\d\d\.\d{4}) \(flag cleared by hand\) while the Reject decline holds "
+    r"\(digest ([0-9a-f]{%d})\); left in Next step Reject without the flag for the owner to close by hand"
+    % TEXT_DIGEST_HEX)
+
+
+def not_approved_line(date):
+    """The kept line of an outside idea the owner did not approve (10A): date dd.mm.yyyy."""
+    line = f"- Outside idea not approved on {date} (flag cleared by hand); not taken into any step"
+    if not (NOT_APPROVED_RE.fullmatch(line) and DATE_RE.fullmatch(date)):
+        raise ValueError("not a non-approval line")
+    return line
+
+
+def not_approved_again_line(date, digest):
+    """The kept line of an outside idea not approved again while the Reject decline with digest holds (6th 1A)."""
+    line = (f"- Outside idea not approved again on {date} (flag cleared by hand) while the Reject decline holds (digest "
+            f"{digest}); left in Next step Reject without the flag for the owner to close by hand")
+    if not (NOT_APPROVED_AGAIN_RE.fullmatch(line) and DATE_RE.fullmatch(date)):
+        raise ValueError("not a non-approval line")
+    return line
+
+
+def not_approved_again_holds(record_body, title, body):
+    """Whether a kept second non-approval in a triage record has the digest of this title and body."""
+    digest = text_digest(title, body)
+    return any(m and m[2] == digest for m in map(NOT_APPROVED_AGAIN_RE.fullmatch, kept_lines(record_body)))
+
+
 def take_check(item, record_body, title, body):
     """What a step checks just before it takes an issue (66-R7), on the freshly loaded issue and its newest triage
     record: "ok", or why not: "flagged", "umbrella" (it has sub-issues) or "approval-stale" (an approved outside idea
