@@ -1193,7 +1193,8 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
    - flagged issues are skipped;
    - #5 is recomputed to a phase;
    - no write names an old option;
-   - the module loads next to the script (A2).
+   - the module loads next to the script (A2);
+   - `diff` exits 0: while an item's move is unfinished (a failed write; `move` names those items when it stops), it fails, and `move --apply` must be run again first, because the new script would read such a park as the owner's hand-clear.
 6. **Resume the cron** with `hermes cron resume`, and watch the first rounds:
    - #5 is recomputed in the first round (umbrellas run early; issue-triage.py:3571-3579);
    - the Triage issues are re-triaged over the following days, within the daily limit.

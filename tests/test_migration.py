@@ -364,6 +364,30 @@ class Move(MigrationTest):
         self.assertEqual(self.triage(3), body)                       # its question keeps its stamp
         self.assertEqual((self.status(4), self.flag(4)), ("Backlog", True))
 
+    def test_a_move_stopped_between_record_and_flag_is_reported_and_finished_by_the_next_run(self):
+        """An item already in Next step Reject reads as a complete park with an empty flag once its record holds the
+        question: the stopped move says so loudly, diff fails until a second move has finished it, and the second
+        move finishes it from its own record write instead of reading a hand-clear."""
+        self.board()
+        self.ok("snapshot", "--apply")
+        self.ok("rename", "--apply")
+        self.gh.fail("mutation:setIssueFieldValue", "HTTP 422: something broke", times=1,
+                     when=lambda cmd: "issue=I-a-2" in cmd)
+        code, out = self.cli("move", "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 item unfinished (a#2): re-run move before resuming the cron", out)
+        self.assertEqual((fc.parse_decision(self.triage(2))[0], self.flag(2), self.status(2)),
+                         (fc.reject_block(), False, "Reject proposed"))
+        code, out = self.cli("diff")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a#2", out.splitlines()[-1])
+        body = self.triage(2)
+        out = self.ok("move", "--apply")
+        self.assertEqual((self.triage(2), self.flag(2), self.status(2), self.next_step(2)),
+                         (body, True, "Backlog", "Reject"))
+        self.assertNotIn("listed", next(x for x in out.splitlines() if x.startswith("a#2")))
+        self.ok("diff")
+
     def test_a_record_edited_while_move_reads_it_is_not_overwritten(self):
         self.issue(2, "Reject proposed", "Reject", [record("Reject")])
         self.ok("snapshot", "--apply")

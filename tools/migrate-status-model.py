@@ -27,9 +27,11 @@ first. The commands, in the runbook's order:
             board), the flag, Status, and Next step last (the crash-safe order: a park is complete only once Next
             step is written); each write goes into moves.jsonl before it is made,
             so restore knows what the migration wrote. An item that fits no rule is listed, never guessed. A second
-            run finds nothing, and one after a failed write finishes what the first started.
+            run finds nothing, and one after a failed write finishes what the first started; a failed run names
+            the items it left unfinished, which must be finished before the cron resumes.
   remove    drops Status Needs decision and Reject proposed and Next step Decide; refused while any item holds one.
-  diff      the snapshot against now, as a table for the owner; fails when an item lost its Status or left the board.
+  diff      the snapshot against now, as a table for the owner; fails when an item lost its Status or left the board,
+            or while an item's move is unfinished.
   restore   the rollback: the old options back (renamed back with their ids, removed ones re-created with their
             attributes), then each item move wrote put back to the snapshot as one unit (Status, Next step, flag and
             triage record), only while every one of its writes still holds what move wrote (the flag: while its
@@ -276,6 +278,30 @@ def write_options(run, command, project, field, wanted):
         raise RuntimeError(f"{project} {field}: the options read back as {now}, not as written")
 
 
+def attempt():
+    """The lines of moves.jsonl of this attempt: a finished restore ends an attempt, so only the moves after it count
+    (a new snapshot may start another)."""
+    lines = read_lines(MOVES)
+    last = max((i for i, x in enumerate(lines) if x.get("restored")), default=-1)
+    return lines[last + 1:]
+
+
+def unfinished(moves):
+    """The items whose move started but did not finish (a failed write): key -> the plan it followed."""
+    out = {}
+    for x in moves:
+        if "plan" in x:
+            out[x["key"]] = x["plan"]
+        elif x.get("done"):
+            out.pop(x["key"], None)
+    return out
+
+
+def unfinished_line(keys):
+    return (f"{len(keys)} item{'s' * (len(keys) != 1)} unfinished ({', '.join(sorted(keys))}): re-run move before "
+            "resuming the cron")
+
+
 class Run:
     def __init__(self, projects, apply):
         self.projects, self.apply, self.out = projects, apply, []
@@ -284,21 +310,11 @@ class Run:
                 self.state = json.load(f)
         except FileNotFoundError:
             self.state = {}
-        # a finished restore ends an attempt: only the moves after it count (a new snapshot may start another)
-        lines = read_lines(MOVES)
-        last = max((i for i, x in enumerate(lines) if x.get("restored")), default=-1)
-        self.moves = lines[last + 1:]
-        # the items whose move started but did not finish (a failed write): key -> the plan it followed
-        self.unfinished, self.wrote = {}, {}
-        # the items restore started to put back (a stopped restore finishes them on its next run)
+        self.moves = attempt()
+        self.unfinished = unfinished(self.moves)
+        # the record move wrote per item, and the items restore started to put back (a stopped restore finishes them)
+        self.wrote = {x["key"]: x["wrote"] for x in self.moves if x.get("write") == "record"}
         self.restoring = {x["key"] for x in self.moves if x.get("restoring")}
-        for x in self.moves:
-            if "plan" in x:
-                self.unfinished[x["key"]] = x["plan"]
-            elif x.get("done"):
-                self.unfinished.pop(x["key"], None)
-            elif x.get("write") == "record":
-                self.wrote[x["key"]] = x["wrote"]
 
     def say(self, line):
         self.out.append(line)
@@ -565,20 +581,27 @@ def cmd_move(run):
         if lacking:
             raise Refused(f"{p} lacks the options {', '.join(lacking)}: run `rename --apply` first")
     moved = listed = 0
-    for p in run.projects:
-        for b in board(p):
-            plan = plan_item(run, p, b)
-            if plan is None:
-                continue
-            done = changes(plan, b)
-            if not (done or plan.listed or plan.resume):
-                continue
-            rules = " ".join(f"({r})" for r in plan.rules)
-            text = "; ".join(done + [f"listed for the owner: {why}" for why in plan.listed]) or "finished"
-            run.say(f"{b['key']} {rules}: {text}" if rules else f"{b['key']}: {text}")
-            moved, listed = moved + bool(done), listed + bool(plan.listed)
-            if run.apply and (done or plan.resume):
-                execute(run, p, b, plan)
+    try:
+        for p in run.projects:
+            for b in board(p):
+                plan = plan_item(run, p, b)
+                if plan is None:
+                    continue
+                done = changes(plan, b)
+                if not (done or plan.listed or plan.resume):
+                    continue
+                rules = " ".join(f"({r})" for r in plan.rules)
+                text = "; ".join(done + [f"listed for the owner: {why}" for why in plan.listed]) or "finished"
+                run.say(f"{b['key']} {rules}: {text}" if rules else f"{b['key']}: {text}")
+                moved, listed = moved + bool(done), listed + bool(plan.listed)
+                if run.apply and (done or plan.resume):
+                    execute(run, p, b, plan)
+    except RuntimeError:
+        # a park left between its record and Next step reads as a hand-clear to the new script: never resume before
+        left = unfinished(attempt())
+        if left:
+            run.say(unfinished_line(left))
+        raise
     run.say(f"move: {moved} items {'moved' if run.apply else 'to move'}, {listed} listed for the owner")
     return 0
 
@@ -677,7 +700,9 @@ def cmd_diff(run):
     for row in rows:
         run.say("| " + " | ".join(row) + " |")
     run.say(f"diff: {len(rows)} changes, {problems} items lost their Status or left the board")
-    return 1 if problems else 0
+    if run.unfinished:
+        run.say(unfinished_line(run.unfinished))
+    return 1 if problems or run.unfinished else 0
 
 
 def by_migration(wrote, key, field, now):
