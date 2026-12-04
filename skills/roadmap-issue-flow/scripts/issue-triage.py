@@ -2644,8 +2644,13 @@ def park_flag_row(issue, again=""):
     question."""
     repo = issue["repo"]
     state = FLAG_WAITING if proj(issue).question(repo) else f"not set: issue field Question missing in {repo}"
-    return (f"| Flag | {state} | {FLAG_WHY} (asked about the title and body with digest "
-            f"{flow_contract.text_digest(issue['title'], issue['body'])}){again} |")
+    return flag_row_text(state, f"{FLAG_WHY} (asked about the title and body with digest "
+                                f"{flow_contract.text_digest(issue['title'], issue['body'])}){again}")
+
+
+def flag_row_text(state, why):
+    """A record's Flag row (FLAG_ROW_RE reads it back)."""
+    return f"| Flag | {state} | {why} |"
 
 
 def refusal(issue, view):
@@ -2932,8 +2937,8 @@ def catch_up_flags(run):
             if not issue["flag"]:
                 set_flag(issue, False, [])
             row = flag_row(view.body)
-            run.edit_record(issue, found[0], f"{view.body[:row.start()]}| Flag | {FLAG_WAITING} | {row[2]} |"
-                                             f"{view.body[row.end():]}")
+            run.edit_record(issue, found[0], view.body[:row.start()] + flag_row_text(FLAG_WAITING, row[2])
+                            + view.body[row.end():])
             if key in run.index:
                 run.index[key]["flag"] = True
             waiting.pop(key)
