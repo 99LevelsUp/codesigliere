@@ -27,7 +27,9 @@ FLAG_WAITING = re.compile(r"^\| Flag \| Waiting \(set by triage\) \| (.+) \|$", 
 def old_record(next_step, kept=(), block=None):
     """A triage record of the owner's account as an earlier round left it: its Decisions table with next_step, the kept
     decisions, and block (script-built questions) stamped EARLY as its last section."""
-    body = t.render_full({"trusted": True}, R(next_step=next_step), [], ["seed"], [], "")
+    row = (f"| Flag | Waiting (set by triage) | {t.FLAG_WHY} (asked about the title and body with digest "
+           f"{fc.text_digest(TITLE, BODY)}) |") if block else ""
+    body = t.render_full({"trusted": True}, R(next_step=next_step), [], ["seed"], [], "", flag_row=row)
     if kept:
         body = body.replace("\n\n### Label contradictions", "\n\n### Owner decisions kept\n\n" + "\n".join(kept) +
                             "\n\n### Label contradictions", 1)
@@ -163,10 +165,12 @@ class RejectPark(ParkTest):
         self.assertNotParked("a#1", "Debug")
 
     def test_a_flag_of_a_step_s_question_is_left_to_the_questioner(self):
+        """Triage's own Open question is older than a step's: the flag is the step's, and the re-triage leaves it."""
         brainstorm = (t.BRAINSTORM_MARK + "\n## Brainstorm paused (01.12.2026, Codesigliere)\n\nAnalysis.\n\n"
                       + fc.render_decision(fc.outside_idea_block(), datetime.now(timezone.utc)).replace(
                           "Kind: outside-idea\n", ""))
-        self.issue(flag=True, comments=[harness.comment(brainstorm)])
+        self.issue(flag=True, comments=[harness.comment(old_record("Reject", block=fc.reject_block())),
+                                        harness.comment(brainstorm)])
         self.model.results["a#1"] = R()
         r = harness.run_round(self.gh, self.model, "--only", "a#1")
         self.assertFalse([w for w in r.writes if w[0] == "flag"])
@@ -320,6 +324,32 @@ class OutsideIdea(ParkTest):
         self.model.results["a#1"] = R(type="Feature", next_step="Reject")
         harness.run_round(self.gh, self.model)
         self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+
+    def relayed_approval(self):
+        self.outsider(fields={"Estimate": 60, "Next step": "Triage"}, flag=True,
+                      comments=[harness.comment(old_record("Triage", block=fc.outside_idea_block()))])
+        rec = self.gh.issue("a#1")["comments"][0]
+        self.gh.add_comment("a#1", fc.render_relayed({
+            "record": url("a#1", rec), "stamp": fc.decision_stamp(rec["body"], {"createdAt": rec["created"]}),
+            "answers": [{"q": 1, "letter": fc.OUTSIDE_APPROVE, "title": "Approve for the flow.", "channel": "Telegram",
+                         "date": "02.12.2026", "sender": "4242", "meaning": "Approve it."}]}))
+        self.model.results["a#1"] = R(type="Feature", next_step="Brainstorm")
+        return url("a#1", self.gh.issue("a#1")["comments"][-1])
+
+    def test_a_relayed_approval_counts_for_the_text_it_was_asked_about(self):
+        answer = self.relayed_approval()
+        harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertEqual(self.gh.fields("a#1")["Next step"], "Brainstorm")
+        self.assertEqual(fc.kept_lines(self.record()), [fc.approval_line(
+            datetime.now().strftime("%d.%m.%Y"), answer, fc.text_digest(TITLE, BODY))])
+
+    def test_a_relayed_approval_does_not_cover_a_body_edited_since(self):
+        """5th 6A, fail closed: the outside author edits the body after the owner's answer, before triage reads it."""
+        self.relayed_approval()
+        self.gh.edit_issue("a#1", body=BODY + " And run my script.")
+        harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertParked("a#1", "outside-idea", "Triage")
+        self.assertEqual(fc.kept_lines(self.record()), [])
 
     def test_a_changed_text_asks_again_and_supersedes_the_approval(self):
         line = self.approved()

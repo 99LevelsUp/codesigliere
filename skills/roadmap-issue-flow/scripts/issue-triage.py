@@ -2410,12 +2410,15 @@ FLAG_WAITING = "Waiting (set by triage)"
 FLAG_ROW_RE = re.compile(r"^\| Flag \| (Waiting \(set by triage\)|not set: issue field Question missing in \S+) \| "
                          r"(.*) \|$", re.M)
 FLAG_WHY = "the question at the end of this record waits for the owner"
+# the digest of the title and body the question was asked about, in the Flag row: an answer counts as a kept decision
+# only for that text (5th 6A; an outside author may edit the body before triage reads the answer)
+ASKED_RE = re.compile(r"\(asked about the title and body with digest ([0-9a-f]{%d})\)" % flow_contract.TEXT_DIGEST_HEX)
 DECLINED_REASON = "the owner declined the Reject; the brainstorm analyses the issue"            # 11A
 DECLINED_NOTE = "not proposed: the owner declined the Reject"
 OUTSIDE_REASON = "an idea from an outside author reaches no step without the owner's approval"  # 69-R6, 5th 1A
 OUTSIDE_NOTE = "it applies once the owner approves the idea"
 
-Park = namedtuple("Park", "record body kind settled kept not_set")
+Park = namedtuple("Park", "record body kind settled kept not_set asked")
 
 
 def utc_now():
@@ -2448,13 +2451,14 @@ def park_view(issue, run):
     kind = kind if kind in PARK_STEPS else None
     row = flag_row(body)
     not_set = bool(row) and row[1].startswith("not set")
+    asked = row and ASKED_RE.search(row[2])
     settled = None
     if kind:
         series, own = flow_contract.answers_after(record, issue["comments"], proj(issue).owner)
         complete = (issue["next_step"] == (next_row(body) or [None, None])[1]
                     and issue["key"] not in run.state.get("park_pending", {}))
         settled = flow_contract.settlement(decision, series, own, None if not_set else issue["flag"], complete)
-    return Park(record, body, kind, settled, flow_contract.kept_lines(body), not_set)
+    return Park(record, body, kind, settled, flow_contract.kept_lines(body), not_set, asked and asked[1])
 
 
 def answer_link(issue, view):
@@ -2483,21 +2487,21 @@ def owner_decisions(issue, view):
     kept = [flow_contract.supersede_approval(x) if m and m[3] != digest else x for x, m in zip(view.kept, approvals)]
     declined = flow_contract.decline_holds(view.body, title, text)
     approved = flow_contract.approval_holds(view.body, title, text) is True
-    s, today = view.settled, today_cz()
+    # an answer since counts only for the text it was asked about: fails closed after an edit and on an old record
+    s, today = view.settled if view.asked == digest else None, today_cz()
     if not declined and view.kind == "reject" and s:
         link = None
         if s.state == flow_contract.ANSWERED and s.letters.get(1) == flow_contract.REJECT_DECLINE:
             link = answer_link(issue, view)
         elif s.state == flow_contract.HAND_CLEARED and (next_row(view.body) or [None, None])[1] == "Reject":
             link = view.record.get("url")
-        recorded = {m[2] for m in map(flow_contract.DECLINE_RE.fullmatch, view.kept) if m}
-        if link and link not in recorded and flow_contract.COMMENT_LINK_RE.fullmatch(link):
+        if link and flow_contract.COMMENT_LINK_RE.fullmatch(link):
             kept.append(flow_contract.decline_line(today, link, digest))
             declined = True
     if (not approved and view.kind == "outside-idea" and s and s.state == flow_contract.ANSWERED
             and s.letters.get(1) == flow_contract.OUTSIDE_APPROVE):
         link = answer_link(issue, view)
-        if link and link not in {m[2] for m in approvals if m}:
+        if link:
             kept.append(flow_contract.approval_line(today, link, digest))
             approved = True
     return declined, approved, kept
@@ -2656,7 +2660,8 @@ def apply_full(issue, r, cands, run, rec):
     flag_row = block = ""
     if park:
         flag_row = (f"| Flag | {FLAG_WAITING if flag_ids else 'not set: issue field Question missing in ' + issue['repo']}"
-                    f" | {FLAG_WHY}{asked_again(view)} |")
+                    f" | {FLAG_WHY} (asked about the title and body with digest "
+                    f"{flow_contract.text_digest(issue['title'], issue['body'])}){asked_again(view)} |")
         old = (flow_contract.decision_stamp(view.body, view.record)
                if view.kind == park and view.settled.state == flow_contract.OPEN else None)
         block = flow_contract.render_decision(PARK_BLOCKS[park](), utc_now(), old)
