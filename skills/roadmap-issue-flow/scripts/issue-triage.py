@@ -322,14 +322,15 @@ DISCOVER_Q = ("query($owner:String!,$n:Int!){repositoryOwner(login:$owner){"
               f"... on Organization{{projectV2(number:$n){{{_PROJECT_SEL}}}}}}}}}")
 TYPES_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  issueTypes(first:25){nodes{id name}}}}"""
-# the repository's issue fields, for the flag (69-R3); the shape is not confirmed against GitHub yet (A1: the PR1
-# deploy checks the live read)
+# the repository's issue fields, for the flag (69-R3), verified live on 04.12.2026: IssueFieldCommon has no id, so
+# only the single select (the flag's field) carries one
 ISSUE_FIELDS_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
- issueFields(first:50){nodes{... on IssueFieldCommon{id name} ... on IssueFieldSingleSelect{options{id name}}}}}}"""
+ issueFields(first:50){nodes{... on IssueFieldCommon{name} ... on IssueFieldSingleSelect{id options{id name}}}}}}"""
 
 
 def question_ids(nodes):
-    """(field id, option id) of the flag among a repository's issue fields, both found by name, or None."""
+    """(field id, option id) of the flag among a repository's issue fields, both found by name, or None. Only a single
+    select carries an id in ISSUE_FIELDS_Q's answer, so a flag field of another type gives None."""
     for node in nodes:
         if (node or {}).get("name") == flow_contract.FLAG_FIELD:
             option = next((o.get("id") for o in node.get("options") or ()

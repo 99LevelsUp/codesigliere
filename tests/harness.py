@@ -150,10 +150,10 @@ QUESTION_ID, WAITING_ID = "IFSS_kgDOAwdjZQ", "IFSSO_kgDOBU3JVQ"
 
 
 def issue_fields(field_id=QUESTION_ID, option_id=WAITING_ID, options=None):
-    """A repository's issue fields as GitHub answers the script's lookup: the text field Bundle and the single select
-    Question with its options (options: names to ids; default Waiting only)."""
+    """A repository's issue fields as GitHub answers the script's lookup: the text field Bundle (its name only) and the
+    single select Question with its id and options (options: names to ids; default Waiting only)."""
     options = {"Waiting": option_id} if options is None else options
-    return [{"id": "IFT_bundle", "name": "Bundle"},
+    return [{"name": "Bundle"},
             {"id": field_id, "name": "Question", "options": [{"id": i, "name": n} for n, i in options.items()]}]
 
 
@@ -676,7 +676,10 @@ class FakeGitHub:
 
     def _issue_fields(self, v):
         self._repo_issues(v["owner"], v["repo"])
-        return {"repository": {"issueFields": {"nodes": copy.deepcopy(self.issue_fields[v["repo"]])}}}
+        # as GitHub answers ISSUE_FIELDS_Q: only a single select (a field with options) carries its id
+        return {"repository": {"issueFields": {"nodes": [
+            {k: x for k, x in f.items() if k != "id" or "options" in f}
+            for f in copy.deepcopy(self.issue_fields[v["repo"]])]}}}
 
     def _flag_mutation(self, v, cmd, query, keys):
         """The issue of a flag mutation, after checking that the query is the contract's verified one and that the

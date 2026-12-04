@@ -576,7 +576,7 @@ SET_FLAG = ("mutation($issue:ID!,$field:ID!,$option:ID!){setIssueFieldValue(inpu
             "issueFields:[{fieldId:$field,singleSelectOptionId:$option}]}){clientMutationId}}")
 CLEAR_FLAG = ("mutation($issue:ID!,$field:ID!){deleteIssueFieldValue(input:{issueId:$issue,fieldId:$field})"
               "{clientMutationId}}")
-# the issue's field values for the issue queries; the single-select fragment is not confirmed against GitHub yet
+# the issue's field values for the issue queries (verified live on 04.12.2026)
 FIELD_VALUES = ("issueFieldValues(first:25){nodes{... on IssueFieldSingleSelectValue{name "
                 "field{... on IssueFieldCommon{name}}}}}")
 

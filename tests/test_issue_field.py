@@ -61,6 +61,23 @@ class Lookup(Base):
         self.assertEqual(self.project().question("b"), (harness.QUESTION_ID, harness.WAITING_ID))
         self.assertTrue(any(kind == "graphql:ISSUE_FIELDS_Q" for kind, _ in self.gh.calls))
 
+    def test_the_lookup_asks_only_for_what_github_has(self):
+        """GitHub refuses id on IssueFieldCommon ("Field 'id' doesn't exist on type 'IssueFieldCommon'", live
+        04.12.2026): the query asks for the name there and for the id on the single select only."""
+        for name, text in ((name, text) for module in (t, fc) for name, text in vars(module).items()
+                           if isinstance(text, str) and "IssueFieldCommon" in text):
+            for selection in re.findall(r"IssueFieldCommon\{([^{}]*)\}", text):
+                with self.subTest(query=name):
+                    self.assertNotIn("id", selection.split())
+        self.assertIn("... on IssueFieldCommon{name} ... on IssueFieldSingleSelect{id options{id name}}",
+                      " ".join(t.ISSUE_FIELDS_Q.split()))
+
+    def test_the_id_comes_from_the_single_select(self):
+        """As GitHub answers the lookup: only the single select carries an id, a text field only its name."""
+        nodes = [{"name": "Bundle"}, {"name": "Question", "id": "F", "options": [{"id": "O", "name": "Waiting"}]}]
+        self.assertEqual(t.question_ids(nodes), ("F", "O"))
+        self.assertIsNone(t.question_ids([{"name": "Question"}]))     # a text field of that name
+
     def test_ids_are_never_hard_coded(self):
         with open(harness.SCRIPT) as f:
             script = f.read()
