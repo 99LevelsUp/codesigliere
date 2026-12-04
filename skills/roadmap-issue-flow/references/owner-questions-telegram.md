@@ -1,8 +1,9 @@
 # Questioner's messages over Telegram
 
 Depth for SKILL.md "Questioner's messages". Applies only to the questioner
-agent (codesigliere#70) asking the questions of flagged issues (issue field
-`Question` = `Waiting`, SKILL.md Statuses and Park and resume); it is not a
+agent (codesigliere#70) asking the questions of waiting issues (issue field
+`Question` = `Waiting`, or the "not set" Flag row where a repository lacks
+that field; SKILL.md Statuses and Park and resume); it is not a
 format for chatting with the owner. The owner calls the bot
 his main interface to codesigliere ("the don and his consigliere").
 
