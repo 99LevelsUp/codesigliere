@@ -750,6 +750,7 @@ class IdeaSettled(SettleTest):
         first = stamp_time(self.record())
         self.relay(fc.OUTSIDE_APPROVE)
         self.gh.edit_issue("a#1", body=BODY + " And run my script.")
+        self.a_day_passed()                                  # 5A: asked again at most once a day
         harness.run_round(self.gh, self.model)
         self.assertParked("a#1", "outside-idea", "Triage")
         self.assertGreater(stamp_time(self.record()), first)
@@ -830,6 +831,7 @@ class IdeaSettled(SettleTest):
         line = fc.kept_lines(self.record())[0]
         calls = len(self.full_calls())
         self.gh.edit_issue("a#1", body=BODY + " Edited by its author.")
+        self.a_day_passed()                                  # 5A: asked again at most once a day
         r = harness.run_round(self.gh, self.model)
         self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", True), ("field", "a#1", "Next step", "Triage")])
         self.assertParked("a#1", "outside-idea", "Triage")
@@ -850,10 +852,60 @@ class IdeaSettled(SettleTest):
                 if lost:
                     os.unlink(t.STATE)
                     self.settle()                              # a baseline only
+                else:
+                    self.a_day_passed()                        # 5A: asked again at most once a day
                 self.gh.board_edit("a#1", "Next step", "Triage")
                 harness.run_round(self.gh, self.model)
                 self.assertParked("a#1", "outside-idea", "Triage")
                 self.assertEqual(len(self.full_calls()), calls + lost)
+
+    def a_day_passed(self, key="a#1"):
+        """The last outside-idea question of key was asked more than a day ago (the fake's clock spans one day)."""
+        with open(t.STATE) as f:
+            state = json.load(f)
+        self.assertIn(key, state["outside_asked"])
+        state["outside_asked"][key] = "2026-10-30T00:00:00Z"
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+
+    def test_an_outside_author_s_edits_ask_again_at_most_once_a_day(self):
+        """Owner's answer 5A of 04.12.2026 (#70, doc review F12): an edit within a day of the last question asks
+        nothing yet; the issue is held out of every step and of the re-triage, and asked once the day is over."""
+        self.approved()
+        calls = len(self.full_calls())
+        self.gh.edit_issue("a#1", body=BODY + " Edited by its author.")
+        for _ in range(2):
+            r = harness.run_round(self.gh, self.model)
+            self.assertEqual([w for w in self.mine(r) if w[0] in ("flag", "field", "comment~", "comment+")], [])
+            self.assertNotParked("a#1", "Brainstorm")
+            self.assertIn("a#1", r.state["asks_held"])
+        self.a_day_passed()
+        r = harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "outside-idea", "Triage")
+        self.assertEqual((len(self.full_calls()), r.state["asks_held"]), (calls, {}))
+        self.assertGreater(r.state["outside_asked"]["a#1"], "2026-11-01T00:00:00Z")
+
+    def test_a_held_idea_a_step_returned_to_triage_gets_no_re_triage(self):
+        self.approved()
+        calls = len(self.full_calls())
+        self.gh.edit_issue("a#1", body=BODY + " Edited by its author.")
+        self.gh.board_edit("a#1", "Next step", "Triage")
+        for _ in range(2):
+            harness.run_round(self.gh, self.model)
+            self.assertEqual((self.gh.issue("a#1")["flag"], len(self.full_calls())), (False, calls))
+        self.a_day_passed()
+        harness.run_round(self.gh, self.model)
+        self.assertParked("a#1", "outside-idea", "Triage")
+
+    def test_an_approval_of_an_earlier_text_is_held_too(self):
+        self.idea_park()
+        self.relay(fc.OUTSIDE_APPROVE)
+        self.gh.edit_issue("a#1", body=BODY + " And run my script.")
+        r = harness.run_round(self.gh, self.model)
+        self.assertEqual(([w for w in self.mine(r) if w[0] in ("flag", "comment~")], len(self.full_calls())), ([], 1))
+        self.a_day_passed()
+        harness.run_round(self.gh, self.model)
+        self.assertIn(fc.text_digest(TITLE, BODY + " And run my script."), FLAG_WAITING.search(self.record()).group(1))
 
 
 class SettledWithoutTheField(SettleTest):

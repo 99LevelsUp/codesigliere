@@ -2525,6 +2525,9 @@ REASON_NOT_APPROVED = ("the owner did not approve the idea from an outside autho
 REASON_NOT_APPROVED_AGAIN = ("the owner did not approve the idea again while his decline of the Reject holds; it waits "
                              "for him to close it by hand")
 REASON_ASK_AGAIN = "the title or body changed after the owner's answer; the idea waits for his approval again"
+# an outside author's edits ask the outside-idea question again at most once a day per issue (owner's answer 5A of
+# 04.12.2026, #70): within that time the issue is held (asks_held) out of every step and of the re-triage
+ASK_AGAIN_AFTER_S = 24 * 3600
 
 Park = namedtuple("Park", "record body kind settled kept not_set asked complete")
 # a settlement: kept lines, Next step and its row's reason (None keeps the row's), the question (None keeps the
@@ -2535,6 +2538,25 @@ Outcome = namedtuple("Outcome", "kept step reason question row note flag what")
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def ask_held(run, key):
+    """Whether the outside-idea question of key was asked less than ASK_AGAIN_AFTER_S ago, so a change of the title or
+    body asks it again only later: the issue is then held (asks_held) and left out of this round's selection and change
+    detection, so observe_parks looks at it again every round."""
+    last = run.state["outside_asked"].get(key)
+    if last and (utc_now() - iso_time(last)).total_seconds() < ASK_AGAIN_AFTER_S:
+        run.state["asks_held"][key] = last
+        run.unsettled.add(key)
+        return True
+    run.state["asks_held"].pop(key, None)
+    return False
+
+
+def asked_outside(run, key):
+    """Remembers when the outside-idea question of key was asked afresh (a new decision stamp)."""
+    run.state["outside_asked"][key] = utc_now().strftime(flow_contract.TIME_FORMAT)
+    run.state["asks_held"].pop(key, None)
 
 
 def owner_record(issue):
@@ -2686,6 +2708,8 @@ def settle(issue, view, run):
         last = [m for m in map(flow_contract.APPROVAL_RE.fullmatch, view.kept) if m][-1:]
         if (view.body and last and not last[0][4] and last[0][3] != digest and issue["flag"] is not True
                 and issue["key"] not in run.state["park_pending"]):
+            if ask_held(run, issue["key"]):
+                return None
             return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
                            row=park_flag_row(issue), note=True, flag=True,
                            what="the title or body changed since the owner approved the idea: asked again")
@@ -2718,6 +2742,8 @@ def settle(issue, view, run):
     if approved:
         return Outcome(kept=kept, step=RETRIAGE, reason=REASON_APPROVED, question=None, row=None, note=None,
                        flag=False, what="the owner approved the idea")
+    if ask_held(run, issue["key"]):
+        return None
     return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
                    row=park_flag_row(issue), note=True, flag=True,
                    what="the owner approved an earlier title or body: asked again")
@@ -2792,6 +2818,8 @@ def write_settlement(issue, view, o, run):
         if issue["next_step"] != o.step:
             set_field(issue, "Next step", option=o.step)
         run.state["park_pending"].pop(key)
+        if o.question == "outside-idea":
+            asked_outside(run, key)
         if kind and o.flag and not ids:
             run.state["parks_unflagged"][key] = kind
         else:
@@ -2814,9 +2842,11 @@ def observe_parks(run):
     known = run.state["priority"]["issues"]
     scan = run.state["awaiting_close"] is None
     awaiting = run.state["awaiting_close"] = run.state["awaiting_close"] or {}
+    held = run.state["asks_held"]
     for key, s in list(run.index.items()):
         entry = known.get(key, {})
         if not (s["open"] and not s["subs_total"] and s["repo"] in REPO_PROJECT):
+            held.pop(key, None)
             continue
         rescan = scan and s["flag"] and s["next_step"] in ("Reject", RETRIAGE)
         if not rescan and (("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"])
@@ -3045,6 +3075,7 @@ def apply_full(issue, r, cands, run, rec):
     dup = dup_block(check, key)
     flag_ids = proj(issue).question(issue["repo"])
     row_text = block = ""
+    old = None
     if park:
         row_text = park_flag_row(issue, asked_again(view))
         old = (flow_contract.decision_stamp(view.body, view.record)
@@ -3106,6 +3137,8 @@ def apply_full(issue, r, cands, run, rec):
             unflagged[key] = park
         else:
             unflagged.pop(key, None)
+        if park == "outside-idea" and not old:     # asked afresh, not an open question re-rendered with its stamp
+            asked_outside(run, key)
     run.threads.pop(key, None)
     if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]
@@ -3974,6 +4007,15 @@ def _items(x):
     return x.items() if isinstance(x, dict) else ()
 
 
+def _stamp_ok(text):
+    """Whether text is a GitHub timestamp ("2026-11-01T00:30:00Z") that names a real time."""
+    try:
+        iso_time(text)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(flow_contract.TIME_RE, text))
+
+
 def _texts(x):
     return isinstance(x, dict) and all(isinstance(v, str) for v in x.values())
 
@@ -4053,6 +4095,10 @@ def load_state():
     # (owner's answer 1A of 04.12.2026, #70); None (a state from before it) makes observe_parks look at them all once
     state["awaiting_close"] = ({k: v for k, v in _items(state["awaiting_close"]) if v in PARK_STEPS}
                                if isinstance(state.get("awaiting_close"), dict) else None)
+    # when triage last asked an outside idea's question afresh, and the issues whose new question waits for that day to
+    # pass (owner's answer 5A of 04.12.2026, #70)
+    for name in ("outside_asked", "asks_held"):
+        state[name] = {k: v for k, v in _items(state.get(name)) if isinstance(v, str) and _stamp_ok(v)}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
     # the judge calls of the issues whose last check found no room for them (judge_calls), so the backfill does not
