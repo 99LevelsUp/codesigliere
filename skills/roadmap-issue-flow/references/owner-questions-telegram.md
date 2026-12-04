@@ -1,17 +1,21 @@
 # Questioner's messages over Telegram
 
 Depth for SKILL.md "Questioner's messages". Applies only to the questioner
-agent (codesigliere#70) asking the questions of Needs decision issues; it is
-not a format for chatting with the owner. The owner calls the bot
+agent (codesigliere#70) asking the questions of flagged issues (issue field
+`Question` = `Waiting`, SKILL.md Statuses and Park and resume); it is not a
+format for chatting with the owner. The owner calls the bot
 his main interface to codesigliere ("the don and his consigliere").
 
 ## Which issues wait for the owner
-An issue is waiting when it is a leaf (no open sub-issues, re-checked just
-before sending), its Status is Needs decision, its latest step comment has a
-`## Decision` section, and no owner decision (SKILL.md, What counts as the
-owner's decision) came after that comment. Umbrellas and Needs decision issues
-without a `## Decision` (e.g. an outside idea waiting for approval) are not
-turned into invented questions; report them to the owner instead.
+An issue is waiting when it is an open leaf (no open sub-issues, re-checked
+just before sending) with the flag set, in any phase, and its newest step
+record (by decision stamp, `flow_contract.newest_step_record`) has a
+`## Decision` that is not settled yet (`flow_contract.settlement`: answers
+naming the current stamp, the owner's own comment after it, or the flag cleared
+by hand; SKILL.md, Park and resume). Umbrellas are never flagged. Triage's own
+Reject and outside-idea questions are script-built `## Decision` blocks in its
+record like any other. Flagged issues without a parsable `## Decision` are not
+turned into invented questions; count them and name them to the owner instead.
 
 ## One question = one message
 Layout the owner approved after several rounds on his phone:
@@ -47,9 +51,8 @@ localised like the rest of the message.
 - `⏸ Později` postpones the question: it stays pending, is counted in the
   summary, and the next pending question is sent at once.
 
-- Context: say only what the owner needs to decide, e.g. "When an issue reaches
-  Needs decision, Codesigliere asks you for a decision. ..." then the actual
-  problem. Never restate the header (issue, agent), never explain who the
+- Context: say only what the owner needs to decide, e.g. "When a step needs
+  your decision, Codesigliere asks you here. ..." then the actual problem. Never restate the header (issue, agent), never explain who the
   agent is or which step produced the question: the owner called that "AI slop
   nobody reads". Fuller context only on the FIRST question of an issue, and
   still short.
@@ -109,7 +112,8 @@ One line and one button `🔁 Zeptej se znovu`; no list of issues and no
 per-issue buttons (they do not scale to hundreds of issues, 4096-character
 limit). The button re-asks pending questions one at a time, most important
 first (Priority, then oldest); one issue's questions on a text request ("ask
-me about #39"). Count only issues really in Needs decision. Counts come from
+me about #39"). Count only issues really waiting (flagged, see Which issues
+wait for the owner). Counts come from
 GitHub and a record of sent questions (issue, fingerprint, message id,
 state), never from chat history: a user clearing the chat sends the bot no
 update, so the questioner cannot know, which is accepted: it does not restore

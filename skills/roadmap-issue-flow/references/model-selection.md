@@ -7,7 +7,7 @@ The owner decides from the measured table; do not assume a bigger model is neede
 
 ## Procedure
 1. Sample ~30 open issues across both repos and all relevant states (Backlog,
-   Needs decision, Ready, bugs, umbrellas with sub-issues, sub-issues). Fix the
+   Analyzed, flagged, bugs, umbrellas with sub-issues, sub-issues). Fix the
    random seed and save `sample.json`.
 2. Build one prompt per batch of 10 with the exact rules the production step
    will use and a `--json-schema` for the answer. Pre-fetch each issue (body,
@@ -29,7 +29,8 @@ The owner decides from the measured table; do not assume a bigger model is neede
    structured_output count before launching the rest.
 5. Score from the JSON: `total_cost_usd`, `duration_ms`, `num_turns`; agreement
    with opus; agreement with ground truth derivable from the owner's existing
-   structure (umbrellas -> split, bugs -> Debug, Needs decision -> Decide);
+   structure (umbrellas -> split, bugs -> Debug, a choice between named
+   options -> Brainstorm);
    run1 vs run2 stability; for numbers the median log-ratio to opus and share
    within x1.5. Note cases only good configs catch (e.g. issue already done).
 6. Present one table + recommendation (cost per 30 issues, quality columns,

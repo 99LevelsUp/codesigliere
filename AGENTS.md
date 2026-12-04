@@ -45,11 +45,13 @@ Work on this repository follows the skill it contains: `skills/roadmap-issue-flo
 - Roadmap: GitHub project "Hermes flow" (user project of 99LevelsUp), the same fields as the EVƎ
   roadmap (Status, Priority, Product, Estimate, Next step, Milestone).
 - One problem = one issue (`## What`, `## Why`, `Source:`), kind of work by issue type only
-  (Bug / Feature / Task); the project Status shows whether it passed the Ready gate.
+  (Bug / Feature / Task); the project Status shows the phase (whether it passed the gate before
+  Analyzed), and the issue field `Question` (the flag) whether it waits for the owner.
 - Each item or bundle: own branch and worktree, tests that fail without the fix, a PR with
   `Closes #N`, gates ce-simplify-code then ce-code-review (ce-doc-review for documents), green CI.
-- Milestones, merging, closing and releases are the owner's decisions. Priority is set by triage,
-  and the owner steers it through urgency in the issue text; when he explicitly asks an agent in a
+- Milestones, merging, closing and releases are the owner's decisions (the one exception, the
+  questioner's close after his "close as not planned" over Telegram: skill, Hard rules). Priority
+  is set by triage, and the owner steers it through urgency in the issue text; when he explicitly asks an agent in a
   session to set an issue's Priority, the agent sets it and records his instruction in the issue's
   triage record, and triage keeps it (skill, Hard rules, Priority).
 

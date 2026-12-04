@@ -11,9 +11,10 @@ Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
              sub-issues (kept when none has one), Next step empty, never the flag (one set by hand is
              cleared and reported). When all sub-issues are done it stays Planned until the final check
              of the whole.
-  full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Priority (set
-             when empty, changed only for a re-evaluation trigger that fired), Next step, issue type, labels,
-             related issues, the triage comment and an estimate-history row.
+  full       open leaf issue without Estimate or Next step, reopened after Done, or in Next step Triage without the
+             flag and without an open question of triage's own: Estimate, Priority (set when empty, changed only for
+             a re-evaluation trigger that fired), Next step, issue type, labels, related issues, the triage comment and
+             an estimate-history row; a Reject or an outside idea is parked (below).
   closed     closed issue whose Next step is not Done: a separate closing record (summary, outcome,
              type, related issues), Next step = Done.
   priority   open triaged leaf, not Reject, whose Priority is empty or has a re-evaluation trigger due (a
@@ -40,6 +41,18 @@ link and, while MARK_DUPLICATES is on, one bare "Duplicate of #N" comment built 
 verdict rested on outside text: that marking waits for the owner. The owner's
 rejections are read from GitHub: a pair named in a record is not flagged again, and each round records the pairs
 of an issue the owner took out of Reject.
+
+Waiting for the owner is the flag, the issue field Question set to Waiting (looked up by name per repository; where it
+is missing, everything but the flag is written). Triage asks the owner two questions of its own, parked as every step
+parks (flow_contract.py): a Reject (a probable duplicate included) and an idea from an outside author, of any type.
+The triage record gets a Flag row and the script-built `## Decision` as its last section, then the flag, then Next step
+last (Reject, or Triage for an outside idea); a park whose flag or Next step write failed is finished the next round.
+Before the model's result is applied, the owner's kept decisions guard it: a declined Reject is not proposed again
+until the title or body changes, and an outside idea reaches no step without an approval whose digest matches its
+title and body. Each round, before the selection and without the model, the parks the owner answered on GitHub are
+settled (a relayed answer, his own comment, or the flag cleared by hand on a complete park): the record gets the kept
+line and its Next step row first, then the flag is cleared (or set again for the next question), then Next step,
+mostly Triage, which only scripts set and which runs one full re-triage.
 
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
