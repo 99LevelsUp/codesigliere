@@ -201,8 +201,6 @@ BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decisi
 ANALYSED_STATUSES = (ANALYZED, PLANNED)
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
-# GitHub's duplicate marking, which triage posts bare (see flow_contract.py: the owner predicate never reads it as
-# his words)
 DUPLICATE_MARKING, DUPLICATE_MARKING_RE = flow_contract.DUPLICATE_MARKING, flow_contract.DUPLICATE_MARKING_RE
 # Priority re-evaluation triggers by id, with what changed in the script's own words: a project's STRATEGY.md or set
 # of open milestones (every open leaf of the project), or one issue's text, milestone, newest step record or the
@@ -3756,7 +3754,6 @@ def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-# whether a comment of a loaded issue holds the owner's own words: the contract's predicate, shared with the questioner
 owner_comment = flow_contract.owner_comment
 
 
