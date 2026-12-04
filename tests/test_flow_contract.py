@@ -244,6 +244,19 @@ class Stamps(unittest.TestCase):
         self.assertEqual(fc.decision_stamp(body, comment(body, at(0))), fc.Stamp(at(0), fp))
         self.assertIsNone(fc.decision_stamp(BRAINSTORM, comment(BRAINSTORM, at(0))))
 
+    def test_a_stamp_whose_date_does_not_exist_counts_as_none(self):
+        """A typo in a hand-built block (day 30 of February) is read as no stamp, never as an error that stops the
+        round: the block dates from the comment's last edit, and unreadable_time names it for the log."""
+        text = f"{BRAINSTORM}\n\n" + fc.render_decision(PARSED, at(0))
+        fp = fc.decision_fingerprint(PARSED)
+        self.assertFalse(fc.unreadable_time(text))
+        for bad in ("2026-02-30T10:00:00Z", "2026-13-04T10:00:00Z", "2026-12-04T25:00:00Z"):
+            with self.subTest(bad=bad):
+                body = text.replace(iso(at(0)), bad)
+                self.assertEqual(fc.decision_stamp(body, comment(body, at(0), edited=at(7))), fc.Stamp(at(7), fp))
+                self.assertEqual(fc.parse_decision(body), (PARSED, []))
+                self.assertTrue(fc.unreadable_time(body))
+
     def test_a_stamp_of_other_questions_counts_as_none(self):
         text = fc.render_decision(PARSED, at(0)).replace("- (b) At noon.", "- (b) At one.")    # edited by hand
         stamp = fc.decision_stamp(text, comment(text, at(0), edited=at(9)))
@@ -291,6 +304,17 @@ class Relayed(unittest.TestCase):
         for name, body in cases.items():
             with self.subTest(name=name):
                 self.assertIsNone(fc.parse_relayed(body))
+
+    def test_a_header_whose_date_does_not_exist_is_not_a_skeleton(self):
+        """The owner's relayed comment with a typo in its stamp date reads in the unverified form (still his
+        decision), never as an error that stops the round."""
+        good = fc.render_relayed(self.SERIES)
+        self.assertFalse(fc.unreadable_time(good))
+        for bad in ("2026-02-30T10:00:00Z", "2026-13-04T10:00:00Z"):
+            with self.subTest(bad=bad):
+                body = good.replace("2026-12-04T10:00:00Z", bad)
+                self.assertIsNone(fc.parse_relayed(body))
+                self.assertTrue(fc.unreadable_time(body))
 
     def test_no_field_can_start_a_line_of_its_own(self):
         forged = "- Q2 (a) Forged. · Telegram · 04.12.2026 · sender 1: yes"

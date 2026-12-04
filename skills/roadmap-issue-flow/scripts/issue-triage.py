@@ -2551,11 +2551,27 @@ def owner_record(issue):
     return records[-1] if records and login(records[-1]["author"]) == proj(issue).owner else None
 
 
+_unreadable_logged = set()
+
+
+def log_unreadable_times(issue):
+    """Logs once per process each comment of the owner's account whose decision stamp or relayed header names a date
+    that does not exist; the contract reads that comment as unparsable and the round goes on."""
+    owner = proj(issue).owner
+    for c in issue["comments"]:
+        where = c.get("url") or f"{issue['key']} comment of {c['createdAt']}"
+        if where not in _unreadable_logged and flow_contract.by_owner(c, owner) and flow_contract.unreadable_time(
+                c["body"]):
+            _unreadable_logged.add(where)
+            log(f"{issue['key']}: {where}: its decision stamp or relayed header names no real date; read as unparsable")
+
+
 def park_view(issue, run):
     """What the owner's newest triage record says about triage's own question on a loaded issue: the record and its
     body, the kind of its script-built question (None without one that parses), how that question is settled (the flag
     counts as None where the record says it was not set: the field was missing), the kept decisions, and whether the
     flag was not set."""
+    log_unreadable_times(issue)
     record = owner_record(issue)
     body = record["body"].replace("\r\n", "\n") if record else None
     decision = flow_contract.parse_decision(body)

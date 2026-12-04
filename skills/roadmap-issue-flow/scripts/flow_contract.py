@@ -91,6 +91,16 @@ def _time(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _written_time(value):
+    """A time written into a comment body (a decision stamp, a relayed header) as an aware datetime, or None when the
+    date does not exist (2026-02-30): such a stamp or header reads as unparsable for that comment only, so one typo in
+    a hand-built comment never stops the round."""
+    try:
+        return _time(value)
+    except ValueError:
+        return None
+
+
 def _utc(when):
     if not isinstance(when, datetime) or when.tzinfo is None:
         raise ValueError("a decision stamp needs an aware datetime")
@@ -296,8 +306,9 @@ def decision_stamp(body, comment):
     fingerprint = None if errors else decision_fingerprint(questions)
     i = _stamp_line(found[1])
     m = STAMP_RE.fullmatch(found[1][i].rstrip()) if i is not None else None
-    if m and fingerprint and m[2] == fingerprint:
-        return Stamp(_time(m[1]), fingerprint)
+    when = _written_time(m[1]) if m else None
+    if when and fingerprint and m[2] == fingerprint:
+        return Stamp(when, fingerprint)
     return Stamp(_time(comment.get("lastEditedAt") or comment["createdAt"]), fingerprint)
 
 
@@ -352,11 +363,20 @@ def parse_relayed(body):
         return None
     header = RELAYED_HEADER_RE.fullmatch(lines[3])
     answers = [ANSWER_RE.fullmatch(line) for line in lines[5:]]
-    if header is None or not all(answers):
+    when = header and _written_time(header[3])
+    if when is None or not all(answers):
         return None
-    return {"record": header[1], "stamp": Stamp(_time(header[3]), header[4]),
+    return {"record": header[1], "stamp": Stamp(when, header[4]),
             "answers": [{"q": int(m[1]), "letter": m[2], "title": m[3], "channel": m[4], "date": m[5],
                          "sender": m[6], "meaning": m[7]} for m in answers]}
+
+
+def unreadable_time(body):
+    """Whether a decision stamp or a relayed header in body names a time whose date does not exist (read as
+    unparsable; the caller logs it)."""
+    text = _text(body)
+    return any(_written_time(m[1]) is None for m in re.finditer(r"<!-- decision-stamp: (%s) " % TIME_RE, text)) or any(
+        _written_time(m[3]) is None for m in RELAYED_HEADER_RE.finditer(text))
 
 
 def render_relayed(series):

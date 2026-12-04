@@ -516,6 +516,24 @@ class RejectSettled(SettleTest):
         self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, answer, DIGEST)])
         self.assertQuiet()
 
+    def test_a_relayed_answer_whose_stamp_date_does_not_exist_does_not_stop_the_round(self):
+        """A typo in the stamp date of the owner's relayed comment is read in the unverified form for that comment
+        only (his own words: Next step Triage, no kept decline), logged, and the round goes on."""
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        relayed = self.gh.issue("a#1")["comments"][-1]
+        when = re.search(r"\(decision stamp (\S+) ", relayed["body"])[1]
+        self.gh.edit_comment("a#1", relayed["body"].replace(when, "2026-02-30T10:00:00Z"))
+        with open(t.LOG) as f:
+            before = len(f.readlines())
+        r = self.settle()
+        self.assertEqual(r.code, 0, r.report)
+        self.assertEqual((self.gh.fields("a#1")["Next step"], fc.kept_lines(self.record())), ("Triage", []))
+        self.assertIn(t.REASON_COMMENT.format(f" ({url('a#1', relayed)})"), self.record())
+        with open(t.LOG) as f:
+            logged = f.readlines()[before:]
+        self.assertTrue([x for x in logged if url("a#1", relayed) in x and "no real date" in x], logged)
+
     def test_a_flag_cleared_by_hand_is_a_decline_also_without_a_stamp_change(self):
         self.reject_park()
         self.settle()                         # remembers the issue as it is after the park
