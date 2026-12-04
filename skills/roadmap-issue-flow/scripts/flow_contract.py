@@ -42,9 +42,9 @@ DUPLICATE_MARKING_RE = re.compile(r"(?:%s[\w-]+ -->\s*)?Duplicate of #(\d+)" % r
 FLAG_FIELD, FLAG_OPTION = "Question", "Waiting"
 # hex digits of a decision's or a question's fingerprint (in the stamp and, cut to six, in Telegram's button data)
 FINGERPRINT_HEX = 12
-# hex digits of the title-and-body digest in the kept decisions; an outside author who controls the text could search
-# for another text with the same digest, so its length is the security review's to judge
-TEXT_DIGEST_HEX = 12
+# hex digits of the title-and-body digest in the kept decisions and the Flag row: 128 bits, so an outside author who
+# controls the text cannot search for another text with the same digest (48 bits took hours on one GPU)
+TEXT_DIGEST_HEX = 32
 
 OPEN, ANSWERED, OWN_COMMENT, HAND_CLEARED, UNPARSABLE = "Open", "Answered", "OwnComment", "HandCleared", "Unparsable"
 # state: one of the five above; letters: the recorded answers so far, question number -> option letter;

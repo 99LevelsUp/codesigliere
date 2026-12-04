@@ -541,7 +541,10 @@ class TakeCheck(unittest.TestCase):
 
     def test_the_text_digest(self):
         digest = fc.text_digest("Title", "Body\nmore")
-        self.assertRegex(digest, r"^[0-9a-f]{12}$")
+        # 128 bits: an outside author who edits the body cannot search for another text with the same digest
+        self.assertRegex(digest, r"^[0-9a-f]{32}$")
+        short = fc.approval_line("04.12.2026", LINK, digest).replace(digest, digest[:12])
+        self.assertIsNone(fc.APPROVAL_RE.fullmatch(short))
         for title, body in (("Title!", "Body\nmore"), ("Title", "Body\nmore!"), ("Title Body", "more"), ("", "")):
             with self.subTest(title=title, body=body):
                 self.assertNotEqual(fc.text_digest(title, body), digest)
