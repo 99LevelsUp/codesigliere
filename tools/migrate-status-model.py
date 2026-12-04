@@ -91,7 +91,7 @@ _FIELD_EVENT = "id createdAt issueField{... on IssueFieldCommon{name}}"
 FLAG_EVENTS_Q = ("query($id:ID!){node(id:$id){... on Issue{timelineItems(last:50,itemTypes:[ISSUE_FIELD_ADDED_EVENT,"
                  "ISSUE_FIELD_CHANGED_EVENT,ISSUE_FIELD_REMOVED_EVENT]){nodes{__typename "
                  f"... on IssueFieldAddedEvent{{{_FIELD_EVENT}}} ... on IssueFieldChangedEvent{{{_FIELD_EVENT}}} "
-                 f"... on IssueFieldRemovedEvent{{{_FIELD_EVENT}}}}}}}}}}}")
+                 f"... on IssueFieldRemovedEvent{{{_FIELD_EVENT}}}}}}}}}}}}}")
 ITEMS_Q = None             # needs the contract's FIELD_VALUES: bind() builds it
 
 t = fc = None              # the triage script and the park contract, bound by bind()
