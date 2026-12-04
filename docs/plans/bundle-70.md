@@ -14,14 +14,14 @@ plan: merged (B + A's guards)
 
 Document metadata
 
-- Origin: `docs/brainstorms/70-owner-questions-bundle.md` ("the doc"). Every owner decision in it is settled (N1-N23, P1-P16, the fourth round 1-22, the fifth round 1-9, the sixth round 1-6) and is not re-opened here; the six points the fifth round left open were answered in the sixth round, so no question is open.
+- Origin: `docs/brainstorms/70-owner-questions-bundle.md` ("the doc"). Every owner decision in it is settled (N1-N23, P1-P16, the fourth round 1-22, the fifth round 1-9, the sixth round 1-6, and the plan assumptions A11 and A12, decided 1B and 2B) and is not re-opened here; the six points the fifth round left open were answered in the sixth round and the two assumptions by the owner, so no question is open.
 - History: plan B (`docs/plans/bundle-70-b.md`, kept unchanged) was written by a headless `claude -p` (opus, max effort) for the owner's comparison (P16B) without reading the session plan A. The owner chose plan B as the base with five guards of plan A (fourth round 1A, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7392882827)):
   - G1, the decision stamp on `## Decision` (KTD2, U1): records are edited in place, so answers and own comments are matched by stamp, not by comment order or `createdAt`;
   - G2, the question fingerprint in the callback data (KTD17, U14, U16): a stale button never answers a newer question;
   - G3, link previews off and URLs/@mentions defused on every Telegram send and edit (KTD13, U14);
   - G4, a filing key for the new-issue path (U20): a crash between creating the issue and adding it to the project never files twice;
   - G5, transition tolerance (KTD19, U4): the new script tolerates items that still hold the old Status and Next step options during the migration.
-  The answers to plan B's Open Questions (fourth round 7A-22A) replace its recommended defaults; where they differ (OQ4: no cap, 21C; OQ9: a hand-cleared outside idea is not approved, 10A) the text follows the answer. The fifth round (1A-9A, every recommended option, 04.12.2026, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7403436488)) settles the owner-level points of this plan's review and of the analysis' third review. The sixth round (1A-6A, every recommended option, 04.12.2026, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7403870230)) answers the six points the fifth round left open. "Resolved Questions" at the end maps each.
+  The answers to plan B's Open Questions (fourth round 7A-22A) replace its recommended defaults; where they differ (OQ4: no cap, 21C; OQ9: a hand-cleared outside idea is not approved, 10A) the text follows the answer. The fifth round (1A-9A, every recommended option, 04.12.2026, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7403436488)) settles the owner-level points of this plan's review and of the analysis' third review. The sixth round (1A-6A, every recommended option, 04.12.2026, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7403870230)) answers the six points the fifth round left open. The two readings of those answers this plan first stated as assumptions A11 and A12 were decided by the owner on 04.12.2026 (1B and 2B, [relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7404281271), [follow-up](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7404334939)). "Resolved Questions" at the end maps each.
 - Code base: branch `bundle/70` at 74e46d2. Every `file:line` below was read there (the merge's own references were checked at b94f095; the code is unchanged since 2dba289 = main).
   - `issue-triage.py` means `skills/roadmap-issue-flow/scripts/issue-triage.py`.
   - `SKILL.md`, `flow.md`, `plan-and-build.md` and `owner-questions-telegram.md` mean the skill's files under `skills/roadmap-issue-flow/`.
@@ -95,7 +95,7 @@ Every R-ID of the doc (:33-100), mapped to the units that deliver it.
 | 69-R3 | The field is looked up per repository at start. Where it is missing, triage skips only the flag: its record, block and Next step are written, the flag row says "not set", and the flag is caught up when the field appears (12A). The other repositories go on | U3, U5, U12 |
 | 69-R4 | Next step options without Decide, with Triage. A pure decision goes to Brainstorm, which ends in `## Decided` and the closing triage | U4, U6, U10 |
 | 69-R5 | Reject = Next step Reject + script-built block (⭐ on "close", 7A) + flag. Covers N14A, N15A, N16A, P5A, the own-comment reading (9A) and a re-proposed Reject -> Brainstorm (11A), never for an unapproved outside idea, which gets the outside-idea question again (5th 1A); an idea not approved a second time keeps Next step Reject without the flag (6th 1A) | U1, U5, U6, U7, U9 |
-| 69-R6 | Outside ideas, including a Source line `(outside author)` without a parent (5th 3A): Backlog + flag + Next step Triage + script-built block, with the N16A guard as refined. Approve -> approval line with a title-and-body digest, Triage; a changed text asks again (5th 6A); "close" -> closed (8A); hand-clear -> not approved, Next step Reject with its question (10A), and a declined Reject asks the outside-idea question again (5th 1A); own comment -> no approval, the re-triage asks again citing it (5th 2A); a second non-approval while a decline matches -> Next step Reject, no flag, no question, listed in the daily summary (6th 1A); a hand-clear is followed by one "neschváleno" line (6th 4A); a Source-line issue needs approval also as a Bug (6th 5A); steps check the approval digest before taking it (6th 6A) | U1, U5, U6, U9, U10, U15, U16, U17 |
+| 69-R6 | Outside ideas, including a Source line `(outside author)` without a parent (5th 3A): Backlog + flag + Next step Triage + script-built block, with the N16A guard as refined. Approve -> approval line with a title-and-body digest, Triage; a changed text asks again (5th 6A); "close" -> closed (8A); hand-clear -> not approved, Next step Reject with its question (10A), and a declined Reject asks the outside-idea question again (5th 1A); own comment -> no approval, the re-triage asks again citing it (5th 2A); a second non-approval while a decline matches -> Next step Reject, no flag, no question, listed in the daily summary (6th 1A); a hand-clear is followed by one "neschváleno" line (6th 4A); every outside Bug needs approval, whoever filed it and however (6th 5A, 1B); steps check the approval digest before taking it (6th 6A) | U1, U5, U6, U9, U10, U15, U16, U17 |
 | 69-R7 | Umbrellas take the least advanced phase and are never flagged. A hand-set flag is cleared and reported | U4, U12 |
 | 69-R8 | The good-first-issue guard reads the flag. The `question` contradiction goes. The record shows the flag | U4, U5 |
 | 69-R9 | Migration in the N13A order, with the cron paused while items move (P1A) | U9, U12 |
@@ -119,7 +119,7 @@ Every R-ID of the doc (:33-100), mapped to the units that deliver it.
 | R-ID | Requirement (short) | Units |
 |---|---|---|
 | 111-R1 | Waiting issue = flagged open leaf with an unanswered `## Decision`. Unparsable ones are counted and named | U13, U15 |
-| 111-R2 | No-agent cron script. State and lock shared with the plugin. The plugin stores and starts a background process; the cron finishes leftovers (P2A). Send record. Own spend caps (17A); a used-up day keeps buttons and 👍, answers a reply with the fixed sentence, passes other text to Hermes, drafts no new issue (5th 5A); a forward is stored for the next day with "Uloženo na zítra" (6th 2A); explain-more is refused with a button notice (6th 3A) | U13, U15, U16, U18, U19, U20, U21, U23 |
+| 111-R2 | No-agent cron script. State and lock shared with the plugin. The plugin stores and starts a background process; the cron finishes leftovers (P2A). Send record. Own spend caps (17A); a used-up day keeps buttons and 👍, answers a reply with the fixed sentence, passes other text to Hermes, drafts no new issue (5th 5A); a forward is stored for the next day with "Uloženo na zítra" (6th 2A), sorted by haiku the next day, and only an issue gets a preview; a non-issue gets one line with `Přesto založit` (2B); explain-more is refused with a button notice (6th 3A) | U13, U15, U16, U18, U19, U20, U21, U23 |
 | 111-R3 | Sent once. Re-ask, later, and the living daily summary after 08:00 Prague (P13A); the summary lists ideas not approved a second time and is sent while any is listed (6th 1A) | U15 |
 | 111-R4 | One series at a time. Order: started bundles, Priority, then age. Waiting-since from the timeline, with a fallback. Wording just in time | U13, U15 |
 | 111-R5 | GitHub and the send record are the source, never chat history | U13, U15 |
@@ -137,9 +137,9 @@ Every R-ID of the doc (:33-100), mapped to the units that deliver it.
 
 | R-ID | Requirement (short) | Units |
 |---|---|---|
-| 113-R1 | Plugin: callbacks, 👍 (private chat only, every question of a series, 5th 8A), replies, free-text sorting only while something waits (16A) except forwards, which are always offered as new issues (5th 4A), sort failure = unclear (15A), forwards (13A) and edits (14A) never answer, the used-up day (5th 5A; a forward stored for the next day, 6th 2A; explain-more refused on the button, 6th 3A), the message-date rule, fast | U15, U18, U19, U21, U23 |
+| 113-R1 | Plugin: callbacks, 👍 (private chat only, every question of a series, 5th 8A), replies, free-text sorting only while something waits (16A) except forwards, which are always offered as new issues (5th 4A), sort failure = unclear (15A), forwards (13A) and edits (14A) never answer, the used-up day (5th 5A; a forward stored for the next day and sorted then, 6th 2A, 2B; explain-more refused on the button, 6th 3A), the message-date rule, fast | U15, U18, U19, U21, U23 |
 | 113-R2 | Only allow-listed senders count | U16, U18, U20 |
-| 113-R3 | New issue from free text, filed by the background process: configured repository (18A), preview before filing (19A), sonnet in the repository's language (20A), no daily cap (21C), no duplicate search (22A); forwards also with nothing waiting (5th 4A); none drafted on a used-up day, a shown preview still files on ✅ (5th 5A); a forward stored on such a day is drafted the next day (6th 2A) | U18, U20, U21, U23 |
+| 113-R3 | New issue from free text, filed by the background process: configured repository (18A), preview before filing (19A), sonnet in the repository's language (20A), no daily cap (21C), no duplicate search (22A); forwards also with nothing waiting (5th 4A); none drafted on a used-up day, a shown preview still files on ✅ (5th 5A); a forward stored on such a day is sorted by haiku the next day and only an issue is drafted; a non-issue gets one line with `Přesto založit`, and without a press it is dropped within 7 days (6th 2A, 2B) | U18, U20, U21, U23 |
 
 #114 Answer recording
 
@@ -182,7 +182,8 @@ The doc's criteria (:125-134) and where they are shown:
 - Free text sorted as a new issue becomes a Backlog issue that triage picks up: a U20 test, then U23.
 - A forwarded idea, also with nothing waiting, is filed only through the preview with `(outside author)`, and triage asks the outside-idea question for it; an outside idea reaches a step only after an approval whose digest matches (5th 1A-4A, 6A): U18, U20, U5 and U6 tests, then U23.
 - 👍 answers the second and later questions of a series, and a Reject or outside-idea series ends with its outcome (5th 7A, 8A): U15, U16 and U17 tests, then U23.
-- A forwarded Bug gets the outside-idea question; an idea not approved a second time keeps Next step Reject without the flag and is listed in the daily summary; a step never starts an approved idea whose text changed (6th 1A, 5A, 6A): U5, U6, U15 and U1 tests, the take rule in U10.
+- Every outside Bug, forwarded or filed by an outside account, gets the outside-idea question (1B); an idea not approved a second time keeps Next step Reject without the flag and is listed in the daily summary; a step never starts an approved idea whose text changed (6th 1A, 5A, 6A): U5, U6, U15 and U1 tests, the take rule in U10.
+- A forward saved on a used-up day reaches the preview the next day only when haiku sorts it as an issue; otherwise the owner gets the one "Včerejší přeposlaná zpráva („<začátek textu>…“) nevypadá jako issue" line with `Přesto založit`, and without a press the saved text is gone within 7 days (2B): U20 and U18 tests, then U23.
 - Triage and the questioner read "waiting" and "answered" through the same functions: a U13 test that patches `flow_contract.settlement` and sees both callers change.
 
 ---
@@ -299,7 +300,7 @@ KTD15. **Free text is sorted inside `pre_gateway_dispatch`.** The skip-or-pass d
 - An edited message reaches `pre_gateway_dispatch` as an ordinary MessageEvent with `edit_revision` set (plugins/platforms/telegram/adapter.py:6439-6452); the plugin never sorts or stores it (14A): it returns `skip` when the edit belongs to a message it consumed (ids kept in its state) and `None` otherwise.
 - Sorting happens only while something waits for the owner: a series is open, or questions wait behind the daily summary (16A). Otherwise the hook returns at once and Hermes gets the message. A reply to a question message needs no sort.
 - **Forwards (5th 4A).** A message with `forward_origin` set is always taken by the plugin, also when nothing waits (the one exception to 16A): haiku sorts it only as "new issue or not"; a new issue goes to U20 marked `(outside author)`, anything else returns `None`.
-- **Used-up day (5th 5A).** When `state.json` marks the day's cap as used up, the hook sorts nothing: a reply to a question gets the fixed sentence "limit modelů na dnešek vyčerpán, odpověz tlačítkem nebo zítra" (silent, as a reply, not recorded) and `skip`; other free text returns `None` (Hermes, unsorted); presses and 👍 go on as usual. A forward on such a day is not sorted: it is written to the inbox as a deferred event, answered at once with the silent line "Uloženo na zítra" as a reply, and `skip` (6th 2A; U20 drafts it the next day). A `❔ Vysvětli víc` press gets the button notice "limit modelů na dnešek vyčerpán" and no inbox file (6th 3A).
+- **Used-up day (5th 5A).** When `state.json` marks the day's cap as used up, the hook sorts nothing: a reply to a question gets the fixed sentence "limit modelů na dnešek vyčerpán, odpověz tlačítkem nebo zítra" (silent, as a reply, not recorded) and `skip`; other free text returns `None` (Hermes, unsorted); presses and 👍 go on as usual. A forward on such a day is not sorted: it is written to the inbox as a deferred event, answered at once with the silent line "Uloženo na zítra" as a reply, and `skip` (6th 2A; U20 sorts it the next day and drafts only an issue, 2B). A `❔ Vysvětli víc` press gets the button notice "limit modelů na dnešek vyčerpán" and no inbox file (6th 3A).
 - A failed or timed-out sort counts as unclear: the owner is asked back, nothing is recorded and nothing goes to Hermes (15A).
 - The categories are those settled on #70: answer, follow-up, new issue, general chat and unclear. A re-ask request is added, because the settled summary form takes "ask me again" as text (owner-questions-telegram.md:110-117).
 - The message date comes from `event.timestamp`, which the Telegram adapter fills from `message.date` (plugins/platforms/telegram/adapter.py:6439). It is compared with the living message's `date` or `edit_date` as returned by the Bot API, so both times are Telegram's.
@@ -311,7 +312,8 @@ KTD16. **Every model call** is `claude -p` with no tools (`--tools ""`), an empt
 KTD17. **Callback data:**
 - `cq:<series>:<q>:<fp6>:<x>`, where `<series>` is an 8-hex key from the send record, `<q>` the question number, `<fp6>` the first six hex digits of the question's fingerprint (G2), and `<x>` an option letter, `l` (later) or `e` (explain). A press whose `<fp6>` differs from the question in the issue's current newest decision is answered "superseded" and writes nothing;
 - `cq:sum` (re-ask);
-- `cq:new:<id>:y` and `cq:new:<id>:n` (new-issue preview).
+- `cq:new:<id>:y` and `cq:new:<id>:n` (new-issue preview);
+- `cq:new:<id>:f` (`Přesto založit` on the "nevypadá jako issue" line of a saved forward, 2B).
 
 All are well under Telegram's 64 bytes, and none carries issue text.
 
@@ -373,8 +375,7 @@ These are bets made without dialogue. Each one is checked by the unit named.
 - A8. The questioner's cron job is registered with the Hermes CLI from `hermes/cron/questioner.json`, the way `hermes/cron/issue-triage.json` was. `jobs.json` is never edited by hand.
 - A9. An edited Telegram message is never an answer; the first text counts (14A).
 - A10. A repository without the field: KTD6 (12A).
-- A11. 6th 5A names the `(outside author)` Source line, so only that case loses the type Bug exception at issue-triage.py:2359; a Bug filed by an outside account itself keeps today's path (SKILL.md:35). U5 pins both with a test; if the owner meant every outside Bug, the condition drops its type part entirely at no extra cost.
-- A12. A forward stored on a used-up day (6th 2A) is drafted the next day without the "new issue or not" sort: a day later it can no longer be handed to Hermes, and the preview's ✖ is the guard (19A).
+- A11 and A12 are no longer assumptions: the owner decided both on 04.12.2026. A11 -> 1B: every outside Bug needs his approval, whoever filed it and however (U5, U10). A12 -> 2B: a saved forward is sorted by haiku the next day before any draft (U18, U20). See Resolved Questions.
 
 ### Risks and Dependencies
 
@@ -583,13 +584,13 @@ These are bets made without dialogue. Each one is checked by the unit named.
 ### U5. Reject and outside-idea parks with the N16A guards
 
 - **Goal:** triage's own questions park on the issue (record with a script-built block, then the flag, then Next step last), and a settled decision is never asked again, except the outside-idea re-asks the fifth round names (1A, 2A, 6A).
-- **Requirements:** 69-R5 (park and N16A; 5th 1A), 69-R6 (5th 1A, 2A, 3A, 6A; 6th 1A, 5A), 69-R8 (flag row), 69-R3 (no flag where the field is missing), 66-R1, 66-R2.
+- **Requirements:** 69-R5 (park and N16A; 5th 1A), 69-R6 (5th 1A, 2A, 3A, 6A; 6th 1A, 5A; 1B), 69-R8 (flag row), 69-R3 (no flag where the field is missing), 66-R1, 66-R2.
 - **Dependencies:** U1, U3, U4
 - **Files:** issue-triage.py (`OUTSIDE_IDEA_NOTE` :1191-1192, `render_full` :1213-1234, `publish` :1573-1589, `apply_full` :2336-2406, `save_state` and `load_state` for `park_pending`), `tests/test_triage_rounds.py` (:39-90), `tests/test_parks.py` (new).
 - **Approach:**
   1. In `apply_full`, the Status moves at :2361-2365 go.
      - Next step Reject from the model, including a probable duplicate: Status stays; the record gets `reject_block()`; then the flag; Next step Reject last.
-     - An outside idea (the condition at :2359, widened by 5th 3A: an untrusted author, or a body matching `OUTSIDE_SOURCE_RE` (:166) on an issue without a parent (`parent` is already read, :455); the Reject part is unchanged; the type Bug exception stays only for an issue filed by an outside account itself, so a Bug with the Source line gets the question too, 6th 5A, A11): Status stays Backlog; the record gets `outside_idea_block()`; then the flag; Next step Triage last.
+     - An outside idea (the condition at :2359, widened by 5th 3A: an untrusted author, or a body matching `OUTSIDE_SOURCE_RE` (:166) on an issue without a parent (`parent` is already read, :455); the Reject part is unchanged; the type check `r["type"] != "Bug"` goes entirely, so every outside Bug gets the question, filed by an outside account or carrying the Source line, 6th 5A, 1B; related #22, #28): Status stays Backlog; the record gets `outside_idea_block()`; then the flag; Next step Triage last.
   2. The block is the record's last section (KTD3). The Decisions table gets a row: `Flag | Waiting (set by triage)`, or the KTD6 "not set" row.
   3. Writes follow KTD4. If the flag write fails, Next step is not written and a `park_pending` entry is saved. The next round retries the flag first.
   4. The N16A guards run before the model's result is applied, in the script:
@@ -607,11 +608,11 @@ These are bets made without dialogue. Each one is checked by the unit named.
   - 5th 3A: an issue by the owner's account without a parent whose body has a Source line ending in `(outside author)` gets the outside-idea block and the flag; a sub-issue with the same line does not.
   - 5th 1A: an outside idea with a kept non-approval and a kept decline but no approval gets the outside-idea block with a fresh stamp for a model Reject and for a model step alike, never Brainstorm.
   - 5th 2A: a round that follows the owner's own comment on an outside idea writes no approval line and asks again, citing the comment.
-  - 6th 5A: a Bug by the owner's account without a parent whose body has the `(outside author)` Source line gets the outside-idea block and the flag; a Bug filed by an outside account itself keeps today's path (A11).
+  - 6th 5A, 1B: a Bug by the owner's account without a parent whose body has the `(outside author)` Source line, and a Bug filed by an outside account itself, both get the outside-idea block and the flag; a Bug by the owner's account without the Source line keeps its path. Both outside cases fail today on the type check at :2359.
   - In a repository without the field the record has the "not set" row, no flag is written, and a later round with the field sets the flag.
 - **Verification:** the AGENTS.md checks. Drop the Reject guard and see a test fail.
 - **Model / effort:** depth 3, risk 3 → opus max.
-- **Estimate:** 180 min (#69 180); +15 for the fifth round: 1A (no step for an unapproved idea) 5, 2A (re-ask citing the comment, reusing 9A's citation) 5, 3A (Source line without a parent) 5; +5 for the sixth round's 5A (the type Bug exception dropped for the Source line, one test).
+- **Estimate:** 180 min (#69 180); +15 for the fifth round: 1A (no step for an unapproved idea) 5, 2A (re-ask citing the comment, reusing 9A's citation) 5, 3A (Source line without a parent) 5; +5 for the sixth round's 5A with 1B (the type check dropped from the condition, one test of both outside cases; 1B costs nothing over the Source-line reading).
 
 ### U6. Settlement of triage's own questions and the Triage re-triage
 
@@ -755,10 +756,10 @@ These are bets made without dialogue. Each one is checked by the unit named.
   3. Resuming and taking work (66-R3, 66-R5, 66-R7): flagged issues and umbrellas are skipped, and "no sub-issues" is re-checked before an issue is taken. Before taking an approved outside idea the step runs `flow_contract.take_check`; on `approval-stale` it does not start and sets Next step Triage, which replaces today's "checks the body did not change since the gate (else back to Backlog)" (SKILL.md:87, flow.md:49) (6th 6A). In the brainstorm rules (66-R6), the resumed brainstorm works the answers in, not the questioner.
   4. The hard rule (SKILL.md:80, and flow.md) gets the exception of 75-R1: the questioner may close an issue as not planned after a Reject confirmed over Telegram by an allow-listed sender, or after an outside idea answered "close as not planned" the same way (8A); only after the relayed answer is written, and only for Next step Reject or for the script-built outside-idea question.
   5. The park-contract section tells a parking step to write its block with the contract's helper, so the block carries the decision stamp (KTD2, G1); an unstamped block still works with the fallback.
-  6. Outside ideas in SKILL.md and flow.md: the outside-idea condition including the `(outside author)` Source line without a parent (5th 3A); approval only with the title-and-body digest, re-asked after a change (5th 6A); the owner's own comment approves nothing (5th 2A); a declined Reject of an unapproved idea asks the outside-idea question again (5th 1A); an idea not approved a second time stays in Next step Reject without the flag until the owner closes it by hand (6th 1A); the "outside Bugs go through the flow" exception (SKILL.md:35, flow.md:16) no longer covers an issue with the Source line (6th 5A). Inside the figure; the 6A take rule of step 3 is the +5 below.
+  6. Outside ideas in SKILL.md and flow.md: the outside-idea condition including the `(outside author)` Source line without a parent (5th 3A); approval only with the title-and-body digest, re-asked after a change (5th 6A); the owner's own comment approves nothing (5th 2A); a declined Reject of an unapproved idea asks the outside-idea question again (5th 1A); an idea not approved a second time stays in Next step Reject without the flag until the owner closes it by hand (6th 1A); the "outside Bugs go through the flow" exception (SKILL.md:35, flow.md:16) is removed: every outside Bug needs the owner's approval, whoever filed it and however (6th 5A, 1B). #22 and #28 ask about this rule; they stay outside the bundle, and whether PR1's text settles them is the owner's call. Inside the figure; the 6A take rule of step 3 is the +5 below.
   7. owner-questions-telegram.md: every mention of Needs decision as a Status (header, "Which issues wait", the Context example, the summary count) becomes the flag.
   8. The script docstring describes the flag, Triage and the parks.
-- **Tests that must fail first:** `tests/test_doc_terms.py` scans SKILL.md, `references/*.md`, README.md, AGENTS.md and the script docstring. It fails on Needs decision or Reject proposed used as a Status, Ready or In progress as current names, or Decide as a step. A short allow-list keeps clearly historical mentions ("removed 03.12.2026"). This keeps 69-R10 checked in CI from now on.
+- **Tests that must fail first:** `tests/test_doc_terms.py` scans SKILL.md, `references/*.md`, README.md, AGENTS.md and the script docstring. It fails on Needs decision or Reject proposed used as a Status, Ready or In progress as current names, or Decide as a step. It also fails on the phrase "outside Bugs go through the flow" (1B). A short allow-list keeps clearly historical mentions ("removed 03.12.2026"). This keeps 69-R10 checked in CI from now on.
 - **Verification:** the term test is green; ce-doc-review runs in U11.
 - **Model / effort:** depth 1, risk 2 (the text of a hard rule) → opus high.
 - **Estimate:** 155 min (#69 65, #66 50, #75 25, #65 15); +5 for the sixth round's 6A (the take rule naming the approval check in SKILL.md and flow.md, part of the owner's ~10 for #66).
@@ -981,7 +982,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 ### U18. Gateway plugin
 
 - **Goal:** the Hermes gateway quickly hands the questioner the owner's presses, 👍, replies and sorted free text, and passes everything else to Hermes unchanged.
-- **Requirements:** 113-R1 (forwards always, 5th 4A; the used-up day, 5th 5A; a forward stored for the next day, 6th 2A; explain-more refused, 6th 3A), 113-R2, 113-R3 (forwards to U20 also with nothing waiting, 5th 4A), 114-R2, 111-R2 (store, then start the background process; the used-up mark, 5th 5A), 112-R2 (sorting prompt).
+- **Requirements:** 113-R1 (forwards always, 5th 4A; the used-up day, 5th 5A; a forward stored for the next day, 6th 2A; the `Přesto založit` press, 2B; explain-more refused, 6th 3A), 113-R2, 113-R3 (forwards to U20 also with nothing waiting, 5th 4A), 114-R2, 111-R2 (store, then start the background process; the used-up mark, 5th 5A), 112-R2 (sorting prompt).
 - **Dependencies:** U13, U15, U16
 - **Files:** `hermes/plugins/codesigliere-questioner/plugin.yaml` (new), `hermes/plugins/codesigliere-questioner/__init__.py` (new), `tests/test_questioner_plugin.py` (new), `.github/workflows/ci.yml` and `AGENTS.md` Checks (py_compile also covers `hermes/plugins/*/*.py`).
 - **Approach:**
@@ -990,11 +991,12 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
      - `answerCallbackQuery` at once (a short notice on the button; "already answered" for an answered question, "superseded" for a stale fingerprint, "limit modelů na dnešek vyčerpán" for `❔ Vysvětli víc` on a used-up day, which writes no inbox file, 6th 3A; not a chat message, so no echo in the P6B sense);
      - `from_user.id` checked against the allow-list;
      - one inbox file;
+     - `cq:new:<id>:f` (`Přesto založit`, 2B) is a press like ✅ and ✖: one inbox file; when the saved forward is no longer in `state.json` (past its 7 days) the button notice "vypršelo" and no inbox file;
      - `questioner.py --process` spawned detached (`start_new_session`) and never awaited.
   3. **👍** (`event_type == "reaction"`) counts only on the living message in the home-channel private chat (A6). It accepts the recommended option, so on a Reject it confirms the close (7A).
   4. **Messages** (`pre_gateway_dispatch`, an `async def` callback per KTD15, which runs before auth and is not time-bounded by Hermes):
      - not Telegram, not the home chat, or a sender outside the allow-list → return `None`, so normal dispatch and Hermes's own auth take over;
-     - the day's cap marked used up in `state.json` (5th 5A, KTD15) → nothing is sorted: a reply to a send-record message gets the fixed sentence (silent, as a reply) and `skip`, nothing recorded; other free text → `None`; a forward → an inbox file marked deferred, the silent line "Uloženo na zítra" as a reply, and `skip` (6th 2A; U20 drafts it the next day);
+     - the day's cap marked used up in `state.json` (5th 5A, KTD15) → nothing is sorted: a reply to a send-record message gets the fixed sentence (silent, as a reply) and `skip`, nothing recorded; other free text → `None`; a forward → an inbox file marked deferred, the silent line "Uloženo na zítra" as a reply, and `skip` (6th 2A; U20 sorts it the next day, 2B);
      - an event with `edit_revision` set → never sorted or stored (14A, KTD15);
      - a reply to a send-record message id (`reply_to_message_id`, gateway/platforms/event.py:99) → inbox file with the on-screen question and `skip`; a reply written before the question it replies to was edited in counts as unclear (113-R1);
      - other text while something waits for the owner (16A) → the haiku sort (KTD15). Its prompt holds only the on-screen question's text and the owner's message. When nothing waits, return `None` at once: Hermes gets the text, and a new issue from such text is filed by Hermes under the skill's filing rule; forwards are the exception (the forward row below);
@@ -1019,6 +1021,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - 5th 8A: a 👍 on the new message of the second question is accepted.
   - 6th 2A: on a used-up day a forward gets "Uloženo na zítra", one deferred inbox file and no sort.
   - 6th 3A: on a used-up day a `❔ Vysvětli víc` press gets the button notice and writes no inbox file; an option press still reaches the inbox.
+  - 2B: a `Přesto založit` press reaches the inbox; a press after the saved forward was dropped gets "vypršelo" and writes nothing.
   - A forwarded "ano" is never recorded as an answer; a forwarded idea reaches U20 marked `(outside author)` (13A).
   - An edit of an answered message, and an edited reply, change nothing and reach no inbox (14A).
   - The hook is a coroutine and the sort runs as an asyncio subprocess that is killed after 20 s (KTD15).
@@ -1026,7 +1029,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - The callback pattern matches only `cq:`.
 - **Verification:** the AGENTS.md checks, including py_compile of the plugin.
 - **Model / effort:** depth 3, risk 3 → opus max.
-- **Estimate:** 290 min (#113 290); +10 for the review's async hook and edits (5th 9A); +15 for the fifth round: 4A (forwards also with nothing waiting) 5, 5A (the used-up routing and fixed sentence) 10; +5 for the sixth round: 2A (the deferred forward and its line) and 3A (the button notice), two routing branches on the 5A mark.
+- **Estimate:** 290 min (#113 290); +10 for the review's async hook and edits (5th 9A); +15 for the fifth round: 4A (forwards also with nothing waiting) 5, 5A (the used-up routing and fixed sentence) 10; +5 for the sixth round: 2A (the deferred forward and its line) and 3A (the button notice), two routing branches on the 5A mark. 2B's press is one more letter on the existing `cq:new` route, inside the figure.
 
 ### U19. Explain more and follow-up questions
 
@@ -1053,7 +1056,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
 ### U20. New issue from free text
 
 - **Goal:** free text sorted as "new issue" becomes a Backlog issue on the right project, safely.
-- **Requirements:** 113-R3 (5th 4A, 5A; 6th 2A), 113-R2, 69-R6 (an issue filed from a forward is an outside idea for triage, 5th 3A, built in U5).
+- **Requirements:** 113-R3 (5th 4A, 5A; 6th 2A; 2B), 111-R2 (the next day's sort in the day's spend, 2B), 112-R2 and 112-R3 (the start of a forward's text in the "nevypadá jako issue" line, 2B), 113-R2, 69-R6 (an issue filed from a forward is an outside idea for triage, 5th 3A, built in U5).
 - **Dependencies:** U18
 - **Files:** `questioner.py`, `tests/test_questioner_new_issue.py` (new).
 - **Approach:** the owner's answers 18A-22A and 13A.
@@ -1065,7 +1068,11 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   6. **Filing key (G4).** The request gets a 12-hex key when it is stored; its state goes `received` → `previewed` → `filing` → `filed`. Before `createIssue` the script reads the repository's newest issues by the owner's account (REST `issues?creator=<login>&state=all&sort=created&direction=desc`, first page; not search, whose index lags) and looks for the key in the `Source:` line; a hit means the create already happened, so it resumes with the project step. Every cron round and every `--process` run re-runs requests left in `filing` this way. A second ✅ on the same preview finds the state `filing` or `filed` and creates nothing.
   7. Filing follows the skill's rule: create the issue, set the issue type, add the project item, set Product and Status Backlog. No Next step, Priority, Estimate or flag is set. An issue filed from a forward has no parent and the `(outside author)` Source line, so triage asks the outside-idea question (5th 3A, U5).
   8. Forwards reach this path also when nothing waits (5th 4A, U18). On a used-up day (5th 5A) no new request is drafted (the sonnet call does not run); a preview already shown is filed on ✅ from its stored values, which needs no model call.
-  9. **Deferred forwards (6th 2A).** A forward stored on a used-up day stays in `state.json` (`deferred`, with its date and the forward text; under `~/.hermes/data`, never on GitHub) until the first cron round of a day without the used-up mark, which drafts it like any forward marked `(outside author)` and sends the preview; there is no sort (A12). Every later round retries a draft that failed; ✖ drops it.
+  9. **Deferred forwards (6th 2A).** A forward stored on a used-up day stays in `state.json` (`deferred`, with its date and the forward text; under `~/.hermes/data`, never on GitHub) until the first cron round of a day without the used-up mark. That round first sorts it with haiku as "new issue or not" (2B), reusing the plugin's forward-sort prompt and schema (a pure function) through a KTD16 call; the sort counts in that day's spend (A5), and on a day still used up nothing is sorted.
+     - A new issue is drafted like any forward marked `(outside author)` and gets the preview; ✖ drops it.
+     - Not an issue: one silent line "Včerejší přeposlaná zpráva („<začátek textu>…“) nevypadá jako issue" with the button `Přesto založit` (`cq:new:<id>:f`, KTD17). The start of the text is the first ~60 characters of the forward, cut on a word, defused and escaped like a title (G3, 112-R2, 112-R3). A press drafts it and shows the ordinary preview, filed only on ✅ (19A).
+     - Without a press the entry is deleted from `state.json` by the first round 7 days after it was saved; the line is edited to drop its button.
+     - A failed or timed-out sort keeps the entry and is retried by the next round, within the same 7 days; a failed draft is retried the same way. Nothing of a saved forward goes to Hermes.
 - **Tests that must fail first:**
   - A repository name the model invents is refused.
   - A body that forges `## Decision` or a marker is neutralised.
@@ -1077,10 +1084,11 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
   - A sender outside the allow-list files nothing.
   - The filed issue has Product and Backlog and no Next step.
   - 5th 5A: on a used-up day no request is drafted, and ✅ on a preview shown earlier still files it.
-  - 6th 2A: a deferred forward is drafted in the first round of the next day, shows a preview with the `(outside author)` Source line, and is filed only on ✅; it survives a crash in between.
+  - 6th 2A, 2B: a deferred forward is sorted in the first round of a day without the used-up mark and not before; sorted as an issue it is drafted, shows a preview with the `(outside author)` Source line and is filed only on ✅, surviving a crash in between.
+  - 2B: sorted as not an issue it gets no draft but the one line with `Přesto založit`, whose start of text is cut, defused and escaped; a press drafts it and shows the preview; without a press the entry is gone after 7 days; a failed sort is retried the next round; the sort's cost is in the day's spend.
 - **Verification:** the AGENTS.md checks, then the phone test in U23.
 - **Model / effort:** depth 2, risk 3 → opus high.
-- **Estimate:** 155 min (#113 155); +10 over plan B for the filing key (G4); +10 for the review's stored preview and issue-list lookup (5th 9A); +5 for the sixth round's 2A (the deferred queue and the next day's draft). Dropping the cap (21C) saves a counter and a test, about 5 min, left inside the figure; the fifth round's 4A and 5A cases here are one condition and one test each, inside the figure.
+- **Estimate:** 165 min (#113 165); +10 for 2B (the next day's sort and its spend, the not-an-issue line with its button and defused start of text, the press into the draft and preview, the 7-day drop, their tests); +10 over plan B for the filing key (G4); +10 for the review's stored preview and issue-list lookup (5th 9A); +5 for the sixth round's 2A (the deferred queue and the next day's draft). Dropping the cap (21C) saves a counter and a test, about 5 min, left inside the figure; the fifth round's 4A and 5A cases here are one condition and one test each, inside the figure.
 
 ### U21. Deploy, cron job and PR2 documents
 
@@ -1101,7 +1109,7 @@ Reason: P9A. PR2's branch starts from main after PR1's merge and the migration, 
      - forwarded messages never answer and can only be filed as an `(outside author)` idea (13A), also when nothing waits, the one exception to "sorted only while something waits" (5th 4A); such an issue gets the outside-idea question (5th 3A);
      - a used-up day keeps buttons and 👍, answers a reply with the fixed sentence, passes other text to Hermes and drafts no new issue (5th 5A);
      - after a 👍 the next question comes as a new silent message (5th 8A); a Reject or outside-idea series ends with its outcome (5th 7A);
-     - on a used-up day a forward is saved for tomorrow and explain-more is refused on the button (6th 2A, 3A); a hand-cleared outside idea gets the "neschváleno" line, and an idea not approved a second time is listed in the daily summary (6th 4A, 1A).
+     - on a used-up day a forward is saved for tomorrow and explain-more is refused on the button (6th 2A, 3A); the saved forward is sorted the next day, and a non-issue gets one line with `Přesto založit`, dropped within 7 days without a press (2B); a hand-cleared outside idea gets the "neschváleno" line, and an idea not approved a second time is listed in the daily summary (6th 4A, 1A).
      These lines are inside the figure.
 - **Tests that must fail first:**
   - deploy.sh installs and drift-checks both new live copies.
@@ -1260,13 +1268,13 @@ This follows 69-R9 in the N13A order, and items move while the cron is paused (P
 
 ## Estimates
 
-Minutes on the owner's indicative scale. The owner accepted the merged figures (fourth round 3A, 4A), then the plan review's technical fixes on top (fifth round 9A: PR1 1485, PR2 1870, bundle 3355), "plus a few minutes" for the fifth-round answers 1A-8A ("Round 5"), and the sixth-round answers 1A-6A, priced below (6A with the owner's own ~10 min for #66).
+Minutes on the owner's indicative scale. The owner accepted the merged figures (fourth round 3A, 4A), then the plan review's technical fixes on top (fifth round 9A: PR1 1485, PR2 1870, bundle 3355), "plus a few minutes" for the fifth-round answers 1A-8A ("Round 5"), and the sixth-round answers 1A-6A, priced below (6A with the owner's own ~10 min for #66), then the answers 1B and 2B to the assumptions A11 and A12.
 - "Analysis" is the requirements document's figure before 3A; "Plan B" the unmerged plan's; "3A" the merged figure accepted in the fourth round; "9A" adds the review's fixes; "Round 5" adds the fifth-round answers.
 - "Final" is the sum of this plan's unit shares, including each PR's gates and live work; the doc carries the same figures. A member changes only where a unit of it gets real work; the reason is in the last column.
 
-| Member | Analysis | Plan B | 3A | 9A | Round 5 | Final | What the sixth round adds, and why |
+| Member | Analysis | Plan B | 3A | 9A | Round 5 | Final | What the sixth round and 1B/2B add, and why |
 |---|---|---|---|---|---|---|---|
-| #69 | 640 | 1015 | 1015 | 1030 | 1055 | 1065 | +10. U6 +5: 1A (a second non-approval with a matching decline ends in Next step Reject without the flag, a new branch of the hand-clear settlement with its test). U5 +5: 5A (the type Bug exception dropped for the Source line, one condition and a test, A11). The 1A and 5A document lines are inside U10's figure. (Round 5: U5 +15, U6 +10; 9A: U9 +15) |
+| #69 | 640 | 1015 | 1015 | 1030 | 1055 | 1065 | +10. U6 +5: 1A (a second non-approval with a matching decline ends in Next step Reject without the flag, a new branch of the hand-clear settlement with its test). U5 +5: 5A (the type Bug exception dropped, one condition and a test); 1B drops the type part entirely, the same condition and test: +0. The 1A and 5A document lines are inside U10's figure. (Round 5: U5 +15, U6 +10; 9A: U9 +15) |
 | #66 | 320 | 275 | 295 | 305 | 305 | 315 | +10, the owner's ~10 for 6A. U1 +5: `text_digest`, `approval_holds` and `take_check` in the contract module with tests. U10 +5: the take rule in SKILL.md and flow.md names the check and its "return to triage" |
 | #65 | 40 | 35 | 35 | 35 | 35 | 35 | +0 |
 | #75 | 30 | 30 | 30 | 30 | 30 | 30 | +0: the closing conditions of 75-R1 are unchanged; an idea not approved a second time is closed by the owner by hand, not by the questioner |
@@ -1274,13 +1282,13 @@ Minutes on the owner's indicative scale. The owner accepted the merged figures (
 | **PR1** | 1120 | 1440 | 1460 | 1485 | 1510 | **1530** | +20 |
 | #111 | 570 | 590 | 590 | 605 | 620 | 625 | +5 in U15: 1A (the daily summary finds and lists ideas not approved a second time and is sent while any is listed). (Round 5: U13 +5, U15 +10) |
 | #112 | 320 | 230 | 250 | 250 | 250 | 250 | +0: the "neschváleno" line (4A) is a fixed script text sent by U16, not a rendering change |
-| #113 | 620 | 630 | 640 | 660 | 675 | 685 | +10. U18 +5: 2A (a forward on a used-up day stored as a deferred event with "Uloženo na zítra") and 3A (the button notice for explain-more), two branches on the 5A mark. U20 +5: 2A (the deferred queue and the next day's draft and preview). U19's 3A guard reuses A5's cap check, inside its figure. (Round 5: U18 +15) |
+| #113 | 620 | 630 | 640 | 660 | 675 | 695 | +20. 2B +10 in U20: the next day's haiku sort of a saved forward, the "nevypadá jako issue" line with `Přesto založit`, the press into the preview, the 7-day drop; the press route in U18 is inside its figure. Sixth round +10: U18 +5: 2A (a forward on a used-up day stored as a deferred event with "Uloženo na zítra") and 3A (the button notice for explain-more), two branches on the 5A mark. U20 +5: 2A (the deferred queue and the next day's draft and preview). U19's 3A guard reuses A5's cap check, inside its figure. (Round 5: U18 +15) |
 | #114 | 290 | 330 | 330 | 355 | 360 | 365 | +5 in U16: 4A (the "neschváleno" line after a hand-cleared outside-idea question, with its test). (Round 5: U16 +5) |
-| #70 (umbrella = #111 + #112 + #113 + #114) | 1800 | 1780 | 1810 | 1870 | 1905 | 1925 | |
-| **PR2** | 1815 | 1780 | 1810 | 1870 | 1905 | **1925** | +20. The analysis' PR2 included #73's 15 |
-| **Bundle (PR1 + PR2)** | 2935 | 3220 | 3270 | 3355 | 3415 | **3455** | +40 against Round 5 |
+| #70 (umbrella = #111 + #112 + #113 + #114) | 1800 | 1780 | 1810 | 1870 | 1905 | 1935 | |
+| **PR2** | 1815 | 1780 | 1810 | 1870 | 1905 | **1935** | +30 (sixth round +20, 2B +10). The analysis' PR2 included #73's 15 |
+| **Bundle (PR1 + PR2)** | 2935 | 3220 | 3270 | 3355 | 3415 | **3465** | +50 against Round 5 (sixth round +40, 1B +0, 2B +10) |
 
-Unit shares behind "Final" (each unit's minutes equal the sum of its shares): U1 185 (#66 140, #69 25, #100 20), U2 40 (#66), U3 120 (#69), U4 150 (#69 135, #65 15), U5 180 (#69), U6 125 (#69 75, #66 50), U7 140 (#69), U8 50 (#100), U9 145 (#69), U10 155 (#69 65, #66 50, #75 25, #65 15), U11 150 (#69 90, #66 35, #100 15, #75 5, #65 5), U12 90 (#69); PR1 = 1530. U13 240 (#111), U14 220 (#112), U15 245 (#111), U16 225 (#114), U17 60 (#114), U18 290 (#113), U19 70 (#113), U20 155 (#113), U21 150 (#111 60, #113 50, #114 40), U22 180 (#111 50, #112 30, #113 60, #114 40), U23 90 (#113 60, #111 30); PR2 = 1925.
+Unit shares behind "Final" (each unit's minutes equal the sum of its shares): U1 185 (#66 140, #69 25, #100 20), U2 40 (#66), U3 120 (#69), U4 150 (#69 135, #65 15), U5 180 (#69), U6 125 (#69 75, #66 50), U7 140 (#69), U8 50 (#100), U9 145 (#69), U10 155 (#69 65, #66 50, #75 25, #65 15), U11 150 (#69 90, #66 35, #100 15, #75 5, #65 5), U12 90 (#69); PR1 = 1530. U13 240 (#111), U14 220 (#112), U15 245 (#111), U16 225 (#114), U17 60 (#114), U18 290 (#113), U19 70 (#113), U20 165 (#113), U21 150 (#111 60, #113 50, #114 40), U22 180 (#111 50, #112 30, #113 60, #114 40), U23 90 (#113 60, #111 30); PR2 = 1935.
 
 The plan review's fixes behind 9A (`plan-review-2.md`): decision-stamp freshness and newest record by stamp (U1), partial restore (U9), inbox binding to the on-screen question and re-listing (U13), async hook and edits (U18), stored preview and issue-list lookup (U20), relayed comment by id and on-screen binding (U16), close retry (U17).
 
@@ -1334,12 +1342,19 @@ Sixth round (the six points the fifth round left open, listed at a6f800a), answe
 | Round 6 | Answer | Doc | Where |
 |---|---|---|---|
 | 1 | A: an outside idea not approved a second time (hand-clear while a declined Reject with the same text exists) stays in Backlog with Next step Reject, no flag, no further question; the daily summary lists it as waiting for the owner to close it by hand | 69-R5, 69-R6, 111-R3 | KTD8, outcome table, U5, U6, U15, U10, U21 |
-| 2 | A: a forward on a used-up day is stored, "Uloženo na zítra" at once, handled the next day as a possible new issue | 111-R2, 113-R1, 113-R3 | KTD15, A12, U18, U20, U21 |
+| 2 | A: a forward on a used-up day is stored, "Uloženo na zítra" at once, handled the next day as a possible new issue (how: 2B below) | 111-R2, 113-R1, 113-R3 | KTD15, U18, U20, U21 |
 | 3 | A: `❔ Vysvětli víc` on a used-up day is refused with a notice on the button | 111-R2, 113-R1 | KTD15, U18, U19, U21 |
 | 4 | A: a hand-cleared outside-idea question: messages withdrawn, one line "#N: neschváleno (příznak zrušen ručně)" | 69-R6, 112-R1, 114-R4, 114-R5 | outcome table, U16, U21, U23 |
-| 5 | A: an issue with the `(outside author)` Source line needs approval also as a Bug | 69-R6, 69-R10 | A11, U5, U10 |
+| 5 | A: an issue with the `(outside author)` Source line needs approval also as a Bug (reach: 1B below) | 69-R6, 69-R10 | U5, U10 |
 | 6 | A: every step checks the approval digest of an approved outside idea before taking it; a mismatch returns it to triage (~+10 for #66) | 66-R7, 69-R6, 69-R10 | KTD8, outcome table, U1, U6, U10 |
+
+Plan assumptions A11 and A12 (two readings of sixth-round 5A and 2A, stated at 38d89ce), decided by the owner on 04.12.2026 ([relayed on #70](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7404281271); the "not an issue" case [relayed separately](https://github.com/99LevelsUp/codesigliere/issues/70#issuecomment-7404334939)):
+
+| Assumption | Answer | Doc | Where |
+|---|---|---|---|
+| A11 | B: every outside Bug needs the owner's approval, whoever filed it and however; the outside-idea condition (:2359) loses its type check; today's exception for outside Bugs ends (related #22, #28) | 69-R6, 69-R10 | U5, U10, Success Criteria, Estimates (+0) |
+| A12 | B: a forward saved on a used-up day is first sorted by haiku the next day; only an issue goes to the new-issue preview; "not an issue" -> one line "Včerejší přeposlaná zpráva („<začátek textu>…“) nevypadá jako issue" with `Přesto založit`; without a press the saved message is dropped within 7 days | 111-R2, 113-R1, 113-R3 | KTD15, KTD17, U18, U20, U21, Success Criteria, Estimates (#113 +10) |
 
 ## Open Questions
 
-None. The six points the fifth round left open are answered in the sixth round (above). Two readings of those answers are stated as assumptions and pinned by tests, not asked: A11 (only the Source line loses the type Bug exception) and A12 (a deferred forward is drafted without a sort).
+None. The six points the fifth round left open are answered in the sixth round, and the two assumptions A11 and A12 by the owner's 1B and 2B (above).
