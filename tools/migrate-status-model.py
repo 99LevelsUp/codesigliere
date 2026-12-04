@@ -391,7 +391,8 @@ def park_body(issue, view, park):
     step = t.PARK_STEPS[park]
     row = t.next_row(body)
     reason = None if row and row[1] == step else t.OUTSIDE_REASON if park == "outside-idea" else REJECT_REASON
-    o = t.Outcome(list(view.kept), step, reason, park, t.park_flag_row(issue), None, True, "migration")
+    o = t.Outcome(kept=list(view.kept), step=step, reason=reason, question=park, row=t.park_flag_row(issue), note=None,
+                  flag=True, what="migration")
     return t.settled_body(issue, view._replace(body=body, kind=None), o)
 
 

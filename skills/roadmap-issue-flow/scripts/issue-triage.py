@@ -67,7 +67,7 @@ is analysed alone.
 Hermes cron runs it as a no-agent job: stdout is delivered to the owner verbatim, so the script
 prints only what changed, issues it gave up on, and outages lasting about an hour.
 """
-import argparse, fcntl, hashlib, importlib.util, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, fcntl, functools, hashlib, importlib.util, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -2214,6 +2214,12 @@ def record_step(body):
     return row[1] if row else None
 
 
+def split_question(body):
+    """(head, block): a record's body before its script-built `## Decision` block, and that block ("" without one)."""
+    cut = body.rfind("\n\n" + flow_contract.DECISION_HEADING + "\n")
+    return (body[:cut], body[cut:]) if cut >= 0 else (body, "")
+
+
 def flaggable(body):
     """Whether a triage record can take a flag in place: it has its summary, its Next step row and its alternatives,
     and no pair flags its issue yet."""
@@ -2444,8 +2450,7 @@ def observe_flags(run):
                     rejected[1][:0] = lines
                 else:
                     kept.insert(0, [DUP_REJECTED, lines])
-                cut = found[1].rfind("\n\n" + flow_contract.DECISION_HEADING + "\n")    # the question stays last
-                head, block = (found[1][:cut], found[1][cut:]) if cut >= 0 else (found[1], "")
+                head, block = split_question(found[1])                      # the question stays last
                 body = finish_body([with_dup_block(head, kept)]) + block
                 numbers = marked_numbers(comments)
                 marked = [k for k in keys if int(k.partition("#")[2]) in numbers]
@@ -2498,7 +2503,7 @@ def dup_block(check, key):
 # triage's own questions (bundle #70): a Reject and an idea from an outside author park on the issue, the record with a
 # script-built `## Decision` as its last section (KTD3), then the flag, then Next step last (KTD4); the N16A guards
 # keep a settled question from being asked again
-PARK_STEPS = {"reject": "Reject", "outside-idea": "Triage"}
+PARK_STEPS = {"reject": "Reject", "outside-idea": RETRIAGE}
 PARK_BLOCKS = {"reject": flow_contract.reject_block, "outside-idea": flow_contract.outside_idea_block}
 FLAG_WAITING = "Waiting (set by triage)"
 FLAG_ROW_RE = re.compile(r"^\| Flag \| (Waiting \(set by triage\)|not set: issue field Question missing in \S+) \| "
@@ -2674,8 +2679,9 @@ def settle(issue, view, run):
         last = [m for m in map(flow_contract.APPROVAL_RE.fullmatch, view.kept) if m][-1:]
         if (view.body and last and not last[0][4] and last[0][3] != digest and issue["flag"] is not True
                 and issue["key"] not in run.state["park_pending"]):
-            return Outcome(kept, RETRIAGE, REASON_ASK_AGAIN, "outside-idea", park_flag_row(issue), True, True,
-                           "the title or body changed since the owner approved the idea: asked again")
+            return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
+                           row=park_flag_row(issue), note=True, flag=True,
+                           what="the title or body changed since the owner approved the idea: asked again")
         return None
     if not (s.state in (flow_contract.ANSWERED, flow_contract.OWN_COMMENT, flow_contract.HAND_CLEARED)
             and view.complete and flow_contract.newest_step_record(issue["comments"], owner) is view.record):
@@ -2687,22 +2693,27 @@ def settle(issue, view, run):
                 s.state == flow_contract.ANSWERED and letter != flow_contract.REJECT_DECLINE):
             return None
         if s.state == flow_contract.OWN_COMMENT:
-            return Outcome(kept, RETRIAGE, comment, None, None, None, False, "the owner answered in his own comment")
+            return Outcome(kept=kept, step=RETRIAGE, reason=comment, question=None, row=None, note=None, flag=False,
+                           what="the owner answered in his own comment")
         reason = REASON_DECLINED if declined else REASON_CHANGED
-        return Outcome(kept, RETRIAGE, reason, None, None, None, False, "the owner declined the Reject")
+        return Outcome(kept=kept, step=RETRIAGE, reason=reason, question=None, row=None, note=None, flag=False,
+                       what="the owner declined the Reject")
     if s.state == flow_contract.HAND_CLEARED:
         line, step, reason, ask = refusal(issue, view)
         what = "the owner did not approve the idea (flag cleared by hand)"
-        return Outcome(kept + [line] * (line not in kept), step, reason, ask or "", park_flag_row(issue) if ask else "",
-                       False, bool(ask), what)
+        return Outcome(kept=kept + [line] * (line not in kept), step=step, reason=reason, question=ask or "",
+                       row=park_flag_row(issue) if ask else "", note=False, flag=bool(ask), what=what)
     if s.state == flow_contract.OWN_COMMENT:
-        return Outcome(kept, RETRIAGE, None, None, None, None, False, "the owner answered in his own comment")
+        return Outcome(kept=kept, step=RETRIAGE, reason=None, question=None, row=None, note=None, flag=False,
+                       what="the owner answered in his own comment")
     if letter != flow_contract.OUTSIDE_APPROVE:
         return None
     if approved:
-        return Outcome(kept, RETRIAGE, REASON_APPROVED, None, None, None, False, "the owner approved the idea")
-    return Outcome(kept, RETRIAGE, REASON_ASK_AGAIN, "outside-idea", park_flag_row(issue), True, True,
-                   "the owner approved an earlier title or body: asked again")
+        return Outcome(kept=kept, step=RETRIAGE, reason=REASON_APPROVED, question=None, row=None, note=None,
+                       flag=False, what="the owner approved the idea")
+    return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
+                   row=park_flag_row(issue), note=True, flag=True,
+                   what="the owner approved an earlier title or body: asked again")
 
 
 def settled_body(issue, view, o):
@@ -2710,8 +2721,7 @@ def settled_body(issue, view, o):
     right after the Decisions table, its Next step and Flag rows, the outside-idea note, and the question kept, removed
     or asked afresh with a new stamp. Fails before any write when the record is not as triage wrote it."""
     body = view.body
-    cut = body.rfind("\n\n## Decision\n") if view.kind else -1
-    head, block = (body[:cut], body[cut:]) if cut >= 0 else (body, "")
+    head, block = split_question(body) if view.kind else (body, "")
     d = DECISIONS_RE.search(head)
     row = d and NEXT_ROW_RE.search(d[1])
     if not row:
@@ -2973,7 +2983,7 @@ def apply_full(issue, r, cands, run, rec):
                  alternatives=[own_alternative(r, OUTSIDE_NOTE), *r["alternatives"]])
     elif outside and not approved and (r["next_step"] != "Reject" or (declined and not flagged)):
         park = "outside-idea"                      # no step and no 11A Brainstorm without his approval (5th 1A)
-        r = dict(r, next_step="Triage", next_step_reason=OUTSIDE_REASON,
+        r = dict(r, next_step=RETRIAGE, next_step_reason=OUTSIDE_REASON,
                  alternatives=[own_alternative(r, OUTSIDE_NOTE), *r["alternatives"]])
     elif r["next_step"] == "Reject" and declined and not flagged:   # a duplicate's Reject: the duplicate memory's
         r = dict(r, next_step="Brainstorm", next_step_reason=DECLINED_REASON,
@@ -2995,9 +3005,9 @@ def apply_full(issue, r, cands, run, rec):
                     check.carried.setdefault(k, rejected_line(k, run.index, TAKEN_OUT))
     dup = dup_block(check, key)
     flag_ids = proj(issue).question(issue["repo"])
-    flag_row = block = ""
+    row_text = block = ""
     if park:
-        flag_row = park_flag_row(issue, asked_again(view))
+        row_text = park_flag_row(issue, asked_again(view))
         old = (flow_contract.decision_stamp(view.body, view.record)
                if view.kind == park and view.settled.state == flow_contract.OPEN else None)
         block = flow_contract.render_decision(PARK_BLOCKS[park](), utc_now(), old)
@@ -3011,7 +3021,7 @@ def apply_full(issue, r, cands, run, rec):
     add, rem = plan_labels(issue, r, decision_pending=park == "outside-idea")
     add, missing = existing_only(issue, add)
     labels_now = sorted((set(issue["labels"]) | set(add)) - set(rem))
-    extras = dict(flag_row=flag_row, kept=kept, block=block)
+    extras = dict(flag_row=row_text, kept=kept, block=block)
     parked(render_full(issue, r, labels_now, ["draft"], related_section(issue, earlier, picks, run, force), note,
                        priority_rows, dup, **extras), park)     # fails before any write
     changes, dry = [], run.dry
@@ -3029,10 +3039,10 @@ def apply_full(issue, r, cands, run, rec):
     flag_write = None
     if park and flag_ids and not issue["flag"]:
         changes.append("flag set")
-        flag_write = lambda: set_flag(issue, dry, [])           # noqa: E731
+        flag_write = functools.partial(set_flag, issue, dry, [])
     elif withdraw:
         changes.append("flag cleared: triage no longer asks its question")
-        flag_write = lambda: clear_flag(issue, dry, [])         # noqa: E731
+        flag_write = functools.partial(clear_flag, issue, dry, [])
     body = parked(render_full(issue, r, labels_now, changes, related_section(issue, earlier, linked, run, force), note,
                               priority_rows, dup, **extras), park)
     pending = run.state.setdefault("park_pending", {})
