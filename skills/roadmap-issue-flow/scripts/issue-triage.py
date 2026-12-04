@@ -339,6 +339,12 @@ def question_ids(nodes):
     return None
 
 
+def repo_question(owner, repo):
+    """question_ids of a repository, read from GitHub (ISSUE_FIELDS_Q)."""
+    fields = lookup(f"{owner}/{repo}", ISSUE_FIELDS_Q, owner=owner, repo=repo).get("repository")
+    return question_ids(((fields or {}).get("issueFields") or {}).get("nodes") or ())
+
+
 def lookup(what, query, **variables):
     """gql for discovery: a thing GitHub cannot find is a configuration error, not an outage."""
     try:
@@ -392,8 +398,7 @@ def discover(project):
             raise ConfigError(f"{project}: the repositories have different issue types")
         project.types = types
         # a missing flag field is not a configuration error: the repository runs without the flag (69-R3)
-        fields = lookup(f"{project.owner}/{name}", ISSUE_FIELDS_Q, owner=project.owner, repo=name).get("repository")
-        project.questions[name] = question_ids(((fields or {}).get("issueFields") or {}).get("nodes") or ())
+        project.questions[name] = repo_question(project.owner, name)
 
 
 def use_projects(projects):
@@ -1764,7 +1769,7 @@ def left_reject(issue, view, state):
     key = issue["key"]
     if not issue["open"] or key in state["dup_pending"] or key in state.get("park_pending", {}):
         return False
-    if (next_row(view.body) or [None, None])[1] == "Reject" and issue["next_step"] not in (None, "Reject"):
+    if record_step(view.body) == "Reject" and issue["next_step"] not in (None, "Reject"):
         return True
     s = view.settled
     if not (view.kind == "reject" and s and view.asked == flow_contract.text_digest(issue["title"], issue["body"])):
@@ -2203,6 +2208,12 @@ def next_row(body):
     return m and NEXT_ROW_RE.search(body, m.start(1), m.end(1))
 
 
+def record_step(body):
+    """The Next step of a record's Next step row, or None."""
+    row = next_row(body)
+    return row[1] if row else None
+
+
 def flaggable(body):
     """Whether a triage record can take a flag in place: it has its summary, its Next step row and its alternatives,
     and no pair flags its issue yet."""
@@ -2552,7 +2563,7 @@ def park_view(issue, run):
     settled = None
     # KTD4: a park is complete when the board's Next step is the record's and no write of it is pending (a duplicate
     # flagged in place included); only then can an empty flag be the owner's hand-clear
-    complete = bool(body) and (issue["next_step"] == (next_row(body) or [None, None])[1]
+    complete = bool(body) and (issue["next_step"] == record_step(body)
                                and issue["key"] not in run.state.get("park_pending", {})
                                and issue["key"] not in run.state.get("dup_pending", {}))
     if kind:
@@ -2572,7 +2583,7 @@ def answer_link(issue, view):
         link = flow_contract.COMMENT_LINK_RE.fullmatch((found or {}).get("record") or "")
         if (found and target and link and link[1] == target[1] and found["stamp"] == stamp
                 and any(a["q"] == 1 and a["letter"] in letters for a in found["answers"])):
-            return c.get("url") if flow_contract.COMMENT_LINK_RE.fullmatch(c.get("url") or "") else None
+            return own_link(c)
     return None
 
 
@@ -2593,7 +2604,7 @@ def owner_decisions(issue, view):
         link = None
         if s.state == flow_contract.ANSWERED and s.letters.get(1) == flow_contract.REJECT_DECLINE:
             link = answer_link(issue, view)
-        elif s.state == flow_contract.HAND_CLEARED and (next_row(view.body) or [None, None])[1] == "Reject":
+        elif s.state == flow_contract.HAND_CLEARED and record_step(view.body) == "Reject":
             link = view.record.get("url")
         if link and flow_contract.COMMENT_LINK_RE.fullmatch(link):
             kept.append(flow_contract.decline_line(today, link, digest))
@@ -2612,7 +2623,7 @@ def asked_again(view):
     c = view.settled and view.settled.state == flow_contract.OWN_COMMENT and view.settled.comment
     if not c:
         return ""
-    date = datetime.fromisoformat(c["createdAt"].replace("Z", "+00:00")).strftime("%d.%m.%Y")
+    date = iso_time(c["createdAt"]).strftime("%d.%m.%Y")
     link = own_link(c)
     return f"; asked again after the owner's comment of {date}" + (f": {link}" if link else "")
 
@@ -2672,7 +2683,7 @@ def settle(issue, view, run):
     letter = s.letters.get(1) if s.state == flow_contract.ANSWERED else None
     comment = REASON_COMMENT.format(f" ({own_link(s.comment)})" if own_link(s.comment) else "")
     if view.kind == "reject":
-        if (next_row(view.body) or [None, None])[1] != "Reject" or (
+        if record_step(view.body) != "Reject" or (
                 s.state == flow_contract.ANSWERED and letter != flow_contract.REJECT_DECLINE):
             return None
         if s.state == flow_contract.OWN_COMMENT:
@@ -2847,7 +2858,7 @@ def finish_parks(run):
             view = issue and park_view(issue, run)
             step = entry["next_step"]
             if not (issue and issue["open"] and not issue["subs_total"] and view.kind == entry["kind"]
-                    and (next_row(view.body) or [None, None])[1] == step
+                    and record_step(view.body) == step
                     and issue["next_step"] in (entry["before"], step)):
                 log(f"{key}: a pending park dropped: the issue closed, its record changed or the owner set Next step")
                 pending.pop(key)

@@ -137,8 +137,7 @@ def discover(project):
     if missing:
         raise t.ConfigError(f"{project}: single-select field {', '.join(missing)} is missing")
     for repo in project.repos:
-        found = t.lookup(f"{project.owner}/{repo}", t.ISSUE_FIELDS_Q, owner=project.owner, repo=repo).get("repository")
-        project.questions[repo] = t.question_ids(((found or {}).get("issueFields") or {}).get("nodes") or ())
+        project.questions[repo] = t.repo_question(project.owner, repo)
 
 
 def configure(path):
@@ -626,7 +625,7 @@ def cmd_diff(run):
                 if field == "Status" and a and not c:
                     kind = "lost"
                     problems += 1
-                elif c and (wrote.get((key, field)) or {}).get("id") == c["id"]:
+                elif by_migration(wrote, key, field, c):
                     kind = "move"
                 elif (key, field) in wrote:
                     kind = "changed after the move"
@@ -643,6 +642,11 @@ def cmd_diff(run):
         run.say("| " + " | ".join(row) + " |")
     run.say(f"diff: {len(rows)} changes, {problems} items lost their Status or left the board")
     return 1 if problems else 0
+
+
+def by_migration(wrote, key, field, now):
+    """Whether the board's value now of an item's field is the one the migration wrote there."""
+    return bool(now) and (wrote.get((key, field)) or {}).get("id") == now["id"]
 
 
 def restored_options(p, field, snap_options):
@@ -697,7 +701,7 @@ def cmd_restore(run):
                 a, c = s[k], b[k]
                 if (a or {}).get("id") == (c or {}).get("id"):
                     continue
-                if c and (wrote.get((key, field)) or {}).get("id") == c["id"]:
+                if by_migration(wrote, key, field, c):
                     run.say(f"{key}: {field} {name(c)}->{name(a) or 'none'}")
                     reverted += 1
                     if run.apply:
