@@ -63,8 +63,8 @@ The output is a document, not a choice, so agreement with opus does not apply.
   keep the mapping in a separate file, and run one reviewer per letter in
   parallel (`delegate_task`), each told to read only its own file and the
   context, never the outputs directory. The winning record becomes the issue's
-  real step record; if it still has owner questions, the issue goes to Needs
-  decision with them (SKILL.md, Human-in-the-loop).
+  real step record; if it still has owner questions, the step parks the issue
+  with them (SKILL.md, Human-in-the-loop, Park and resume).
 - First result for brainstorm (one issue, so a direction, not a rule): wrong
   claims about the code fell with EFFORT more than with the model (medium 4,
   high 1-2, xhigh/max 0 for both sonnet and opus); opus max scored best;

@@ -21,14 +21,15 @@ SKILL_DIR = os.path.join(ROOT, "skills", "roadmap-issue-flow")
 SKILL = os.path.join(SKILL_DIR, "SKILL.md")
 SCRIPT = os.path.join(SKILL_DIR, "scripts", "issue-triage.py")
 
-# case-sensitive whole words: "a ready `## Decision`" and "## Decided" are no old names
+# case-sensitive whole words: "a ready `## Decision`" and "## Decided" are no old names; the documents are hard-wrapped,
+# so the words of a term may stand on two lines
 OLD_TERMS = [
-    ("Needs decision as a Status", re.compile(r"\bNeeds decision\b")),
-    ("Reject proposed as a Status", re.compile(r"\bReject proposed\b")),
+    ("Needs decision as a Status", re.compile(r"\bNeeds\s+decision\b")),
+    ("Reject proposed as a Status", re.compile(r"\bReject\s+proposed\b")),
     ("Ready as a current name", re.compile(r"\bReady\b")),
-    ("In progress as a current name", re.compile(r"\bIn progress\b")),
+    ("In progress as a current name", re.compile(r"\bIn\s+progress\b")),
     ("Decide as a step", re.compile(r"\bDecide\b")),
-    ("the exception for outside Bugs (1B)", re.compile(r"outside Bugs go through the flow", re.I)),
+    ("the exception for outside Bugs (1B)", re.compile(r"outside\s+Bugs\s+go\s+through\s+the\s+flow", re.I)),
 ]
 # the historical mentions the documents may keep, word for word: each says when the old names went
 ALLOWED = [
@@ -68,7 +69,8 @@ class Scanner(unittest.TestCase):
     def test_it_flags_every_old_term(self):
         for sample in ("Next step Decide (ce-pov)", "moves it to Needs decision", "Backlog -> Reject proposed",
                        "take the top of Ready", "Status In progress", "outside Bugs go through the flow",
-                       "Outside bugs go through the flow"):
+                       "Outside bugs go through the flow", "moves it to Needs\ndecision", "Status In\n  progress",
+                       "Backlog -> Reject\nproposed", "outside Bugs go\nthrough the flow"):
             with self.subTest(sample=sample):
                 self.assertEqual(len(old_terms(sample)), 1, sample)
 
