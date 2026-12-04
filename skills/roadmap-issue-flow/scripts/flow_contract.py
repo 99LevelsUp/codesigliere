@@ -313,23 +313,24 @@ def _question(kind, title, recommended, reason, other):
 
 
 def reject_block():
-    """Triage's fixed question for its Reject (69-R5); "close" is recommended (owner's answer 7A of 03.12.2026). No
-    outside text: the questioner may show it as it is."""
+    """Triage's fixed question for its Reject (69-R5); "close" is recommended (the owner's choice of 03.12.2026).
+    No outside text: the questioner may show it as it is."""
     return _question("reject", "Close this issue as not planned, as triage proposes?", "Close as not planned.",
                      "triage gives its reason for the Reject in this record", "Keep the issue (decline the Reject).")
 
 
 def outside_idea_block():
-    """Triage's fixed question for an idea from an outside author (69-R6); "approve" is recommended (owner's answer 7A
-    of 03.12.2026). No outside text."""
+    """Triage's fixed question for an idea from an outside author (69-R6); "approve" is recommended (the owner's
+    choice of 03.12.2026). No outside text."""
     return _question("outside-idea", "Approve this idea from an outside author for the flow?",
                      "Approve for the flow.", "an outside idea reaches no step without the owner's approval",
                      "Close as not planned.")
 
 
-# the skeleton of a relayed comment (#114, N19A): the marker, a fixed heading, the step record and the decision stamp
-# it answers, and one line per answer. Only the meaning is model text: the caller neutralises it (the triage script's
-# neutralise), and no field may hold a line break, so no answer can write a line of its own.
+# the skeleton of a relayed comment (#114; one that does not parse is still the owner's decision): the marker, a fixed
+# heading, the step record and the decision stamp it answers, and one line per answer. Only the meaning is model text:
+# the caller neutralises it (the triage script's neutralise), and no field may hold a line break, so no answer can write
+# a line of its own.
 #
 #   <!-- roadmap-issue-flow:relayed -->
 #   ## Owner's answers (relayed by Codesigliere)
@@ -345,7 +346,7 @@ ANSWER_RE = re.compile(r"- Q([1-9]\d*) \(([a-z])\) (.+?) · ([A-Za-z]+) · (\d\d
 
 def parse_relayed(body):
     """A relayed comment in the skeleton as {record, stamp, answers}, each answer {q, letter, title, channel, date,
-    sender, meaning}; None for anything else (the owner's decision in an unverified form, N19A)."""
+    sender, meaning}; None for anything else (the owner's decision in an unverified form)."""
     lines = [line.rstrip() for line in _text(body).rstrip().split("\n")]
     if len(lines) < 6 or lines[:3] != [RELAYED_MARK, RELAYED_HEADING, ""] or lines[4] != "":
         return None
@@ -405,7 +406,7 @@ def newest_step_record(comments, owner, marks=None):
 def answers_after(record, comments, owner):
     """What the owner said after the decision of record, as (series, own comments). Series: his relayed series that
     point to the record and name its current stamp (a series naming another stamp of it is ignored). Own comments: his
-    own words, and his relayed comments without the skeleton or about another record (still his decision, N19A),
+    own words, and his relayed comments without the skeleton or about another record (still his decision),
     created after the stamp's time. Other accounts never count."""
     series, own = _answers(record, comments, owner)
     return [s for s, _ in series], own
@@ -485,8 +486,8 @@ def text_digest(title, body):
 
 # the owner's settled answers that triage carries forward in every later triage record, one bullet each, in a section of
 # their own; only a line inside it counts (model text in a record is one neutralised paragraph and can start neither a
-# heading nor a bullet). The approval of an outside idea holds while its digest matches the title and body (fifth round
-# 6A, 04.12.2026); triage marks it superseded after a change.
+# heading nor a bullet). The approval of an outside idea holds while its digest matches the title and body (the owner's
+# decision of 04.12.2026: a changed idea is asked about again); triage marks it superseded after a change.
 KEPT_HEADING = "### Owner decisions kept"
 KEPT_RE = re.compile(r"(?:(?<=\n\n)|\A)%s\n\n((?:- [^\n]*(?:\n|\Z))+)" % re.escape(KEPT_HEADING))
 SUPERSEDED = "; superseded by a change of the title or body"
@@ -523,8 +524,8 @@ def approval_holds(record_body, title, body):
     return not found[-1][4] and found[-1][3] == text_digest(title, body)
 
 
-# the owner's decline of triage's Reject (KTD8, N16A): triage proposes no Reject while a kept decline has the digest of
-# the current title and body; triage and the questioner write the same line
+# the owner's decline of triage's Reject, kept in the record: triage proposes no Reject while a kept decline has the
+# digest of the current title and body; triage and the questioner write the same line
 DECLINE_RE = re.compile(r"- Reject declined on (\d\d\.\d\d\.\d{4}) \(([^()\s]+)\); not proposed again until the title "
                         r"or body changes \(digest ([0-9a-f]{%d})\)" % TEXT_DIGEST_HEX)
 
@@ -544,8 +545,8 @@ def decline_holds(record_body, title, body):
     return any(m and m[3] == digest for m in map(DECLINE_RE.fullmatch, kept_lines(record_body)))
 
 
-# the owner cleared the flag of triage's outside-idea question by hand: no approval (10A); while his decline of the
-# Reject holds, the idea waits in Next step Reject without a question or the flag (sixth round 1A)
+# the owner cleared the flag of triage's outside-idea question by hand: no approval; while his decline of the Reject
+# holds, the idea waits in Next step Reject without a question or the flag, for him to close by hand
 NOT_APPROVED_RE = re.compile(r"- Outside idea not approved on (\d\d\.\d\d\.\d{4}) \(flag cleared by hand\); not taken "
                              r"into any step")
 NOT_APPROVED_AGAIN_RE = re.compile(
@@ -555,7 +556,7 @@ NOT_APPROVED_AGAIN_RE = re.compile(
 
 
 def not_approved_line(date):
-    """The kept line of an outside idea the owner did not approve (10A): date dd.mm.yyyy."""
+    """The kept line of an outside idea the owner did not approve (he cleared its flag by hand): date dd.mm.yyyy."""
     line = f"- Outside idea not approved on {date} (flag cleared by hand); not taken into any step"
     if not (NOT_APPROVED_RE.fullmatch(line) and DATE_RE.fullmatch(date)):
         raise ValueError("not a non-approval line")
@@ -563,7 +564,7 @@ def not_approved_line(date):
 
 
 def not_approved_again_line(date, digest):
-    """The kept line of an outside idea not approved again while the Reject decline with digest holds (6th 1A)."""
+    """The kept line of an outside idea not approved again while the Reject decline with digest holds."""
     line = (f"- Outside idea not approved again on {date} (flag cleared by hand) while the Reject decline holds (digest "
             f"{digest}); left in Next step Reject without the flag for the owner to close by hand")
     if not (NOT_APPROVED_AGAIN_RE.fullmatch(line) and DATE_RE.fullmatch(date)):
@@ -580,7 +581,7 @@ def not_approved_again_holds(record_body, title, body):
 def take_check(item, record_body, title, body):
     """What a step checks just before it takes an issue (66-R7), on the freshly loaded issue and its newest triage
     record: "ok", or why not: "flagged", "umbrella" (it has sub-issues) or "approval-stale" (an approved outside idea
-    whose title or body changed: the step does not start and sets Next step Triage, sixth round 6A)."""
+    whose title or body changed: the step does not start and sets Next step Triage, so triage asks again)."""
     if item.get("flag"):
         return "flagged"
     if item.get("subs_total"):

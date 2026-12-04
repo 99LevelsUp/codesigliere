@@ -1443,8 +1443,8 @@ class Marking(DuplicateTest):
         self.assertEqual(r.state["dup_pending"], {"a#12": {"originals": ["a#10"], "held": False, "flagged": True}})
 
     def test_an_interrupted_flag_the_owner_answered_meanwhile_goes_to_the_observation_pass(self):
-        """P5A: the owner cleared the flag that the pending entry says triage set; the flag is not set again, Next
-        step stays his, and the pair is recorded as rejected."""
+        """His decline by hand: the owner cleared the flag that the pending entry says triage set; the flag is not set
+        again, Next step stays his, and the pair is recorded as rejected."""
         self.interrupted_after_the_flag()
         self.gh.flag_by_hand("a#12", False)                                         # the owner's answer
         r = harness.run_round(self.gh, self.model, "--max", "0", judge=self.judge)
@@ -1778,7 +1778,9 @@ class FlagMemory(DuplicateTest):
                 body = record("")
                 if case == "block":
                     body += "\n\n" + fc.render_decision(fc.outside_idea_block(), self.gh.now())
-                if case == "pending":         # the settlement that left the idea in Reject without a question (6th 1A)
+                # the settlement that left the idea in Reject without a question (not approved twice while his
+                # decline holds)
+                if case == "pending":
                     with open(t.STATE, "w") as f:
                         json.dump({"park_pending": {"a#12": {"kind": None, "next_step": "Reject", "before": "Triage",
                                                              "flag": False}}}, f)

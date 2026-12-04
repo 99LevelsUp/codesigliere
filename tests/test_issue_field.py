@@ -105,7 +105,7 @@ class Lookup(Base):
 
 
 class Notice(Base):
-    """69-R3 and KTD6: the chat line names a repository without the field once a day; the others go on."""
+    """69-R3: the chat line names a repository without the field once a day; the others go on."""
 
     def test_once_a_day_and_silent_when_present(self):
         self.gh.issue_fields["b"] = []

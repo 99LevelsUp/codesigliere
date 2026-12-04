@@ -21,9 +21,11 @@ first. The commands, in the runbook's order:
                   record holds an Open `## Decision` (otherwise listed for the owner);
               (e) umbrellas in Needs decision are not moved (the first round recomputes them) and are listed;
               (f) Next step Decide -> Triage;
-              (g) open leaves with Next step Reject and no question -> the Reject question and the flag (A3).
+              (g) open leaves with Next step Reject and no question -> the Reject question and the flag (every Reject
+                  carries the flag until settled, 69-R5).
             Per item: the record first (its question with a fresh stamp, its Flag row and its Next step row as on the
-            board, KTD4), the flag, Status, and Next step last; each write goes into moves.jsonl before it is made,
+            board), the flag, Status, and Next step last (the crash-safe order: a park is complete only once Next
+            step is written); each write goes into moves.jsonl before it is made,
             so restore knows what the migration wrote. An item that fits no rule is listed, never guessed. A second
             run finds nothing, and one after a failed write finishes what the first started.
   remove    drops Status Needs decision and Reject proposed and Next step Decide; refused while any item holds one.
@@ -384,9 +386,10 @@ def with_note(body):
 
 
 def park_body(issue, view, park):
-    """The owner's newest triage record with the park worked in by the script's own settlement writer: its Next step
-    row as the board will be, its Flag row with the asked-about digest (KTD4, 5th 6A), the kept decisions carried, and
-    the fixed question with a fresh stamp as its last section. Raises RuntimeError for a record triage did not write."""
+    """The owner's newest triage record with the park worked in by the script's own settlement writer: its Next step row
+    as the board will be, its Flag row with the digest of the title and body it asks about, the kept decisions carried,
+    and the fixed question with a fresh stamp as its last section. Raises RuntimeError for a record triage did not
+    write."""
     body = with_note(view.body) if park == "outside-idea" else view.body
     step = t.PARK_STEPS[park]
     row = t.next_row(body)
@@ -464,7 +467,7 @@ def plan_item(run, p, b):
         listed += [why] if why else []
     if not resume and park is None and (next_step or next_name) == REJECT:
         if fc.not_approved_again_holds(view.body or "", issue["title"], issue["body"]):
-            pass                    # 6th 1A: Next step Reject without the flag on purpose
+            pass                    # not approved twice while his decline holds: Next step Reject, no flag, on purpose
         elif fc.parse_decision(view.body or "") == (None, []):
             rules.append("g")
             park, flag = "reject", True
@@ -504,7 +507,7 @@ def changes(plan, b):
 
 
 def execute(run, p, b, plan):
-    """The writes of one item in the order of KTD4: record, flag, Status, Next step last; each logged first."""
+    """The writes of one item in the crash-safe order: record, flag, Status, Next step last; each logged first."""
     entry = dict(key=b["key"], project=str(p), item=b["item"], issue=b["issue"])
     if not plan.resume:
         append(MOVES, dict(entry, plan=dict(rules=plan.rules, park=plan.park, status=plan.status,
@@ -534,7 +537,7 @@ def cmd_move(run):
                       "owner can create it (69-R3)")
     pending = [k for k in ("dup_pending", "park_pending") if run.state.get(k)]
     if pending:
-        raise Refused(f"triage's state holds {' and '.join(pending)} entries; let the rounds finish them first (KTD9)")
+        raise Refused(f"triage's state holds {' and '.join(pending)} entries; let the rounds finish them first")
     for p in run.projects:
         lacking = [f"Status {BACKLOG}"] * (BACKLOG not in p.options["Status"]) + [
             f"Next step {o}" for o in (REJECT, TRIAGE) if o not in p.options["Next step"]]

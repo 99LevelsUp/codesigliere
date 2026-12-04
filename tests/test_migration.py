@@ -1,5 +1,5 @@
-"""The migration tool of bundle #70 (tools/migrate-status-model.py, U9): the boards move to the flag model in the N13A
-order of 69-R9 with a snapshot, a rename that keeps the option ids, a move of every item in an old option (runbook
+"""The migration tool of bundle #70 (tools/migrate-status-model.py, U9): the boards move to the flag model in the order
+of 69-R9 with a snapshot, a rename that keeps the option ids, a move of every item in an old option (runbook
 step 4 (a)-(g)), a removal of the old options, a diff and a partial restore, each against the fake GitHub (69-R1,
 69-R5, 69-R6, 69-R9).
 
@@ -258,7 +258,8 @@ class Move(MigrationTest):
         self.assertEqual((self.status(7), self.next_step(7)), ("Backlog", "Brainstorm"))
         # (f) Decide -> Triage, no record change
         self.assertEqual((self.status(8), self.next_step(8), self.flag(8)), ("Backlog", "Triage", False))
-        # (g) A3: Next step Reject without a question in Backlog gets the question and the flag, Status stays
+        # (g) every Reject carries the flag (69-R5): Next step Reject without a question in Backlog gets the question
+        # and the flag, Status stays
         self.assertEqual((self.status(9), self.next_step(9), self.flag(9)), ("Backlog", "Reject", True))
         self.assertEqual(fc.parse_decision(self.triage(9)), (fc.reject_block(), []))
         self.assertTrue(self.triage(9).startswith(r9[:r9.index("| Labels |")]))

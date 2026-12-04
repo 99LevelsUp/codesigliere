@@ -565,14 +565,14 @@ class TakeCheck(unittest.TestCase):
 
 
 class KeptDecline(unittest.TestCase):
-    """KTD8 and N16A: a declined Reject is kept as a line with the title-and-body digest; triage proposes no Reject
+    """A declined Reject is kept as a line with the title-and-body digest; triage proposes no Reject
     while a kept decline has the current digest. The questioner writes the same line (66-R8)."""
     TITLE, BODY = "Parser drops comments", "The parser drops comments."
 
     def decline(self, title=TITLE, body=BODY):
         return fc.decline_line("04.12.2026", LINK, fc.text_digest(title, body))
 
-    def test_the_line_reads_as_ktd8_says(self):
+    def test_the_line_reads_back(self):
         self.assertEqual(self.decline(), f"- Reject declined on 04.12.2026 ({LINK}); not proposed again until the "
                                          f"title or body changes (digest {fc.text_digest(self.TITLE, self.BODY)})")
         for date, digest in (("4.12.2026", fc.text_digest(self.TITLE, self.BODY)), ("04.12.2026", "xyz")):
@@ -597,8 +597,8 @@ class KeptDecline(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(fc.decline_holds(body, self.TITLE, self.BODY))
 
-    def test_the_non_approval_lines_read_as_ktd8_says(self):
-        """10A and 6th 1A: an outside idea whose question the owner cleared by hand is not approved; a second time,
+    def test_the_non_approval_lines_read_back(self):
+        """An outside idea whose question the owner cleared by hand is not approved; a second time,
         while his decline of the Reject holds, it is left in Next step Reject for him to close by hand. The
         questioner's daily summary lists the second kind while its digest matches (66-R8: one reading)."""
         digest = fc.text_digest(self.TITLE, self.BODY)
@@ -622,8 +622,8 @@ class KeptDecline(unittest.TestCase):
         self.assertFalse(fc.not_approved_again_holds(None, self.TITLE, self.BODY))
 
     def test_the_letters_of_the_script_built_questions(self):
-        """⭐ goes on close for a Reject and on approve for an outside idea (7A); the letters say which answer is
-        which, for triage's guards and the questioner's closing."""
+        """⭐ goes on close for a Reject and on approve for an outside idea (the owner's choice); the letters say which
+        answer is which, for triage's guards and the questioner's closing."""
         reject, idea = fc.reject_block()[0], fc.outside_idea_block()[0]
         self.assertEqual(fc.recommended_letter(reject), fc.REJECT_CLOSE)
         self.assertIn("decline", next(o["title"] for o in reject["options"] if o["letter"] == fc.REJECT_DECLINE))

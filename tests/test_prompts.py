@@ -108,7 +108,7 @@ class Prompts(unittest.TestCase):
             "\n\n| Date | Step | Estimate (min) | Change | Basis |\n|---|---|---|---|---|"))
 
 
-# a relayed comment of the owner's account (#100): the skeleton the questioner writes (KTD10), built by the contract
+# a relayed comment of the owner's account (#100): the one skeleton the questioner writes, built by the contract
 SKELETON = harness.fc.render_relayed({
     "record": "https://github.com/o/a/issues/1#issuecomment-5",
     "stamp": harness.fc.Stamp(datetime(2026, 12, 4, 10, tzinfo=timezone.utc), "0123456789ab"),
@@ -129,8 +129,9 @@ def described(body, author="o", association="OWNER", owner="o"):
 
 class RelayedComments(unittest.TestCase):
     """100-R1: a relayed comment from the owner's account is his decision in the context file, trusted with the
-    script-built skeleton and labelled "unverified form" without it (N19A); one from any other account stays an
-    untrusted automated step. 100-R2: either way it is a relayed answer, never his urgency words for Priority."""
+    script-built skeleton and labelled "unverified form" without it (still his decision); one from any other account
+    stays an untrusted automated step. 100-R2: either way it is a relayed answer, never his urgency words for
+    Priority."""
 
     def setUp(self):
         harness.reset()

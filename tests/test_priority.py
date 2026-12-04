@@ -418,8 +418,8 @@ class FullTriagePriority(RoundTest):
         self.assertIn("capped at P2 next", self.record())
 
     def test_an_outside_bug_in_backlog_is_capped_unless_the_owner_wrote_in_its_thread(self):
-        """An outside Bug waits for the owner's approval like any outside idea (6th 1B), so it stays in Backlog; its own
-        text cannot raise it (46-R8, S4)."""
+        """An outside Bug waits for the owner's approval like any outside idea, whoever filed it, so it stays in
+        Backlog; its own text cannot raise it (46-R8, S4)."""
         for words, want in (([], "P2 next"),
                             ([harness.comment("<!-- roadmap-issue-flow:relayed -->\nurgent")], "P2 next"),
                             ([harness.comment(SKELETON)], "P2 next"),             # the skeleton too (100-R2)

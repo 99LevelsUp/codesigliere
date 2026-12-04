@@ -37,8 +37,8 @@ class RoundTest(unittest.TestCase):
 
 class FullRound(RoundTest):
     def test_write_order_of_full_mode(self):
-        """A Reject parks (KTD4): the pending park is saved before the record, which carries the question; the flag
-        comes right before Next step, which stays last; the Status stays in its phase."""
+        """A Reject parks in the crash-safe order: the pending park is saved before the record, which carries the
+        question; the flag comes right before Next step, which stays last; the Status stays in its phase."""
         self.new_issue_that_triage_rejects()
         r = harness.run_round(self.gh, self.model)
         self.assertEqual(r.code, 0)

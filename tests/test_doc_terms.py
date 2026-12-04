@@ -1,8 +1,8 @@
 """The documents speak the flag model (69-R10, bundle #70): no text of the skill, the README, AGENTS.md or the triage
-script's docstring names Needs decision or Reject proposed as a Status, Ready or In progress as current names, or
-Decide as a step, and none keeps the exception "outside Bugs go through the flow" (every outside Bug needs the owner's
-approval, 1B). A short allow-list keeps the historical mentions that say when the names went. SKILL.md also shows the
-`## Decision` grammar as its single example, and that example must parse with the shared contract.
+script's docstring names Needs decision or Reject proposed as a Status, Ready or In progress as current names, or Decide
+as a step, and none keeps the exception "outside Bugs go through the flow" (every outside Bug needs the owner's
+approval, whoever filed it). A short allow-list keeps the historical mentions that say when the names went. SKILL.md
+also shows the `## Decision` grammar as its single example, and that example must parse with the shared contract.
 
 The plans and brainstorms under docs/ are history and are not scanned.
 
@@ -29,7 +29,7 @@ OLD_TERMS = [
     ("Ready as a current name", re.compile(r"\bReady\b")),
     ("In progress as a current name", re.compile(r"\bIn\s+progress\b")),
     ("Decide as a step", re.compile(r"\bDecide\b")),
-    ("the exception for outside Bugs (1B)", re.compile(r"outside\s+Bugs\s+go\s+through\s+the\s+flow", re.I)),
+    ("the exception for outside Bugs", re.compile(r"outside\s+Bugs\s+go\s+through\s+the\s+flow", re.I)),
 ]
 # the historical mentions the documents may keep, word for word: each says when the old names went
 ALLOWED = [

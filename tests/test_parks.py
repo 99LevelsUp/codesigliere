@@ -1,7 +1,8 @@
 """Triage's own questions park on the issue (bundle #70): a Reject and an idea from an outside author get a script-built
 `## Decision` block as the last section of the triage record, then the flag, then Next step last, and the Status stays
-in its phase; the N16A guards keep a settled question from being asked again, except the outside-idea re-asks of the
-fifth round (69-R5, 69-R6, 69-R8, 69-R3, 66-R1, 66-R2).
+in its phase; guards keep a settled question from being asked again, except where the owner wants the outside-idea
+question asked again: after his own comment, after a declined Reject of an unapproved idea, and after a change of an
+approved idea's text (69-R5, 69-R6, 69-R8, 69-R3, 66-R1, 66-R2).
 
 Standard library only: python3 -m unittest discover -s tests
 """
@@ -21,7 +22,7 @@ TITLE, BODY = "Parser drops comments", "The parser drops comments."
 SOURCE = "Source: Telegram, 03.12.2026, sender 4242 (outside author)"
 LINK = "https://github.com/o/a/issues/1#issuecomment-7"
 NOT_APPROVED = "- Outside idea not approved on 01.12.2026 (flag cleared by hand); not taken into any step"
-REASON_11A = "the owner declined the Reject; the brainstorm analyses the issue"
+REASON_DECLINED_BRAINSTORM = "the owner declined the Reject; the brainstorm analyses the issue"
 FLAG_WAITING = re.compile(r"^\| Flag \| Waiting \(set by triage\) \| (.+) \|$", re.M)
 
 
@@ -81,7 +82,7 @@ class ParkTest(RoundTest):
 
 
 class RejectPark(ParkTest):
-    """69-R5, 66-R1, 66-R2, KTD4: a Reject parks; the Status stays in its phase."""
+    """69-R5, 66-R1, 66-R2: a Reject parks (record, flag, Next step last); the Status stays in its phase."""
 
     def test_record_then_flag_then_next_step_and_no_status_write(self):
         self.issue(fields={"Status": "Analyzed"})
@@ -188,7 +189,7 @@ class RejectPark(ParkTest):
 
 
 class DeclineGuard(ParkTest):
-    """N16A and 11A: a declined Reject is not proposed again while the title and body are unchanged; a model Reject
+    """A declined Reject is not proposed again while the title and body are unchanged; a model Reject
     then gives Next step Brainstorm with the reason in the record, without a question or the flag."""
 
     def declined(self, **kw):
@@ -203,7 +204,7 @@ class DeclineGuard(ParkTest):
         self.assertNotParked("a#1", "Brainstorm")
         self.assertFalse([w for w in r.writes if w[0] == "flag"])
         body = self.record()
-        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", body)
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_DECLINED_BRAINSTORM} |", body)
         self.assertEqual(fc.kept_lines(body), [line])
         self.assertIn("- **Reject (triage's own choice; not proposed: the owner declined the Reject)**: "
                       "Obsolete since the rewrite.", body)
@@ -231,7 +232,7 @@ class DeclineGuard(ParkTest):
                          "channel": "Telegram", "date": "02.12.2026", "sender": "4242", "meaning": "Keep it."}]}))
         answer = self.gh.issue("a#1")["comments"][-1]
         harness.run_round(self.gh, self.model, "--only", "a#1")
-        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_DECLINED_BRAINSTORM} |", self.record())
         self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(
             datetime.now().strftime("%d.%m.%Y"), url("a#1", answer), fc.text_digest(TITLE, BODY))])
 
@@ -239,7 +240,7 @@ class DeclineGuard(ParkTest):
         rec = self.answered_reject()
         self.gh.flag_by_hand("a#1", False)
         harness.run_round(self.gh, self.model, "--only", "a#1")
-        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_DECLINED_BRAINSTORM} |", self.record())
         self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(
             datetime.now().strftime("%d.%m.%Y"), url("a#1", rec), fc.text_digest(TITLE, BODY))])
 
@@ -275,8 +276,8 @@ class OutsideIdea(ParkTest):
         self.assertEqual(self.gh.fields("a#1")["Status"], "Backlog")
 
     def test_a_source_line_without_a_parent_makes_an_outside_idea(self):
-        """5th 3A: filed with the owner's token from a forward, the Source line marks it; a sub-issue made from an
-        approved idea carries the same line and goes on as today."""
+        """An outside idea without a parent by its Source line: filed with the owner's token from a forward, the Source
+        line marks it; a sub-issue made from an approved idea carries the same line and goes on as today."""
         self.gh.add_issue("a", 5, title="Parser umbrella", body="Split by ideation.", type="Feature")
         self.issue(1, body=f"{BODY}\n\n{SOURCE}")
         self.issue(3, body=f"{BODY}\n\n{SOURCE}", parent="a#5")
@@ -285,7 +286,7 @@ class OutsideIdea(ParkTest):
         self.assertNotParked("a#3", "Brainstorm")
 
     def test_every_outside_bug_needs_the_owner_s_approval(self):
-        """6th 5A and 1B: the type no longer exempts a Bug, whoever filed it and however."""
+        """Every outside Bug needs the approval: the type no longer exempts a Bug, whoever filed it and however."""
         self.issue(1, body=f"{BODY}\n\n{SOURCE}", type="Bug")
         self.issue(3, type="Bug", author="stranger", association="NONE")
         self.issue(4, type="Bug")
@@ -318,13 +319,13 @@ class OutsideIdea(ParkTest):
         self.assertEqual(fc.kept_lines(self.record()), [line])
         self.assertNotIn(t.OUTSIDE_IDEA_NOTE, self.record())
 
-    def test_an_approved_idea_may_still_go_to_the_11a_brainstorm(self):
+    def test_an_approved_idea_may_still_go_to_the_brainstorm_of_a_declined_reject(self):
         line = self.approved()
         self.gh.edit_comment("a#1", old_record("Triage", kept=[line, fc.decline_line(
             "03.12.2026", LINK, fc.text_digest(TITLE, BODY))], block=fc.reject_block()))
         self.model.results["a#1"] = R(type="Feature", next_step="Reject")
         harness.run_round(self.gh, self.model)
-        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_DECLINED_BRAINSTORM} |", self.record())
 
     def relayed_approval(self):
         self.outsider(fields={"Estimate": 60, "Next step": "Triage"}, flag=True,
@@ -345,7 +346,8 @@ class OutsideIdea(ParkTest):
             datetime.now().strftime("%d.%m.%Y"), answer, fc.text_digest(TITLE, BODY))])
 
     def test_a_relayed_approval_does_not_cover_a_body_edited_since(self):
-        """5th 6A, fail closed: the outside author edits the body after the owner's answer, before triage reads it."""
+        """An answer counts only for the text it was asked about, failing closed: the outside author edits the body
+        after the owner's answer, before triage reads it."""
         self.relayed_approval()
         self.gh.edit_issue("a#1", body=BODY + " And run my script.")
         harness.run_round(self.gh, self.model, "--only", "a#1")
@@ -361,8 +363,9 @@ class OutsideIdea(ParkTest):
         self.assertEqual(fc.kept_lines(self.record()), [fc.supersede_approval(line)])
 
     def test_an_unapproved_idea_goes_to_no_step_after_a_declined_reject(self):
-        """5th 1A: a kept non-approval (10A) and a kept decline, but no approval: the outside-idea question again
-        with a fresh stamp, for a model Reject and for a model step alike, never the 11A Brainstorm."""
+        """An unapproved idea reaches no step: a kept non-approval and a kept decline, but no approval: the
+        outside-idea question again with a fresh stamp, for a model Reject and for a model step alike, never the
+        Brainstorm a declined Reject gets."""
         for step in ("Reject", "Brainstorm"):
             with self.subTest(step=step):
                 self.setUp()
@@ -374,10 +377,10 @@ class OutsideIdea(ParkTest):
                 self.assertParked("a#1", "outside-idea", "Triage")
                 self.assertGreater(stamp_time(self.record()), EARLY)
                 self.assertEqual(fc.kept_lines(self.record()), kept)
-                self.assertNotIn(REASON_11A, self.record())
+                self.assertNotIn(REASON_DECLINED_BRAINSTORM, self.record())
 
     def test_an_own_comment_approves_nothing_and_the_question_cites_it(self):
-        """5th 2A (like 9A): the owner's own comment after the question settles it without an approval; the re-triage
+        """The owner's own comment after the question settles it without an approval; the re-triage
         asks again, the outside-idea question or the Reject question, citing his comment."""
         for step, kind, next_step in (("Brainstorm", "outside-idea", "Triage"), ("Reject", "reject", "Reject")):
             with self.subTest(step=step):
@@ -396,7 +399,7 @@ class OutsideIdea(ParkTest):
 
 
 class WithoutTheField(ParkTest):
-    """69-R3, KTD6 (12A): where the repository has no field Question the park is written without the flag, its record
+    """69-R3: where the repository has no field Question the park is written without the flag, its record
     says so, and the round after the field appears sets the flag."""
 
     def test_only_the_decisions_table_holds_the_flag_row(self):
@@ -493,7 +496,7 @@ class SettleTest(ParkTest):
 
 
 class RejectSettled(SettleTest):
-    """69-R5 (N14A, 9A), 66-R4, KTD7, KTD8: the owner's answer to triage's Reject moves the issue on without the model:
+    """69-R5, 66-R4: the owner's answer to triage's Reject, read from GitHub only, moves the issue on without the model:
     the record first (the kept line and its Next step row), then the flag, then Next step Triage last; a full
     re-triage runs once."""
 
@@ -506,10 +509,10 @@ class RejectSettled(SettleTest):
         self.assertEqual((self.row(), self.gh.fields("a#1")["Next step"]), ("Triage", "Triage"))    # a complete park
         self.assertEqual(r.state["park_pending"], {})
         self.assertIn("a#1 [triage]", r.report)
-        harness.run_round(self.gh, self.model)                  # the full re-triage: the model's Reject becomes 11A
+        harness.run_round(self.gh, self.model)                  # the full re-triage: the model's Reject -> Brainstorm
         self.assertEqual(len(self.full_calls()), 2)
         self.assertNotParked("a#1", "Brainstorm")
-        self.assertIn(f"| Next step | **Brainstorm** | {REASON_11A} |", self.record())
+        self.assertIn(f"| Next step | **Brainstorm** | {REASON_DECLINED_BRAINSTORM} |", self.record())
         self.assertEqual(fc.kept_lines(self.record()), [fc.decline_line(TODAY, answer, DIGEST)])
         self.assertQuiet()
 
@@ -534,7 +537,7 @@ class RejectSettled(SettleTest):
         self.assertEqual(self.record(), body)
 
     def test_a_flag_holds_next_step_triage_whoever_set_it(self):
-        """KTD5: Next step Triage with the flag set waits, also without a question of triage's own; once the flag is
+        """Next step Triage with the flag set waits, also without a question of triage's own; once the flag is
         cleared the full re-triage runs."""
         self.issue(fields={"Estimate": 60, "Next step": "Triage"}, flag=True,
                    comments=[harness.comment(old_record("Triage"))])
@@ -545,7 +548,7 @@ class RejectSettled(SettleTest):
         self.assertEqual(len(self.full_calls()), 1)
 
     def test_a_later_step_s_question_is_not_triage_s_to_settle(self):
-        """KTD7: once a step asked its own question, the flag and the owner's words answer that step, not triage's
+        """Once a step asked its own question, the flag and the owner's words answer that step, not triage's
         older Reject (the twin without the step's record is the hand-clear above)."""
         self.reject_park()
         self.gh.add_comment("a#1", t.BRAINSTORM_MARK + "\n## Brainstorm paused (04.12.2026, Codesigliere)\n\nAnalysis."
@@ -569,11 +572,12 @@ class RejectSettled(SettleTest):
         own = self.own("Keep it, I still need the old parser.")
         r = self.settle()
         self.assertEqual(self.mine(r), SETTLED + [("flag", "a#1", False), ("field", "a#1", "Next step", "Triage")])
-        self.assertEqual(fc.kept_lines(self.record()), [])          # not by itself a decline (9A)
+        self.assertEqual(fc.kept_lines(self.record()), [])          # not by itself a decline
         self.assertIn(own, t.next_row(self.record())[2])
 
     def test_the_re_triage_after_an_own_comment_reads_his_words(self):
-        """9A: a drop of Reject is his decline, kept with a link to his comment; a kept Reject asks again citing it."""
+        """After his own comment, a drop of Reject is his decline, kept with a link to his comment; a kept Reject asks
+        again citing it."""
         for step in ("Brainstorm", "Reject"):
             with self.subTest(step=step):
                 self.setUp()
@@ -601,8 +605,8 @@ class RejectSettled(SettleTest):
                 self.assertIs(self.gh.issue("a#1")["flag"], True)
 
     def test_a_hand_clear_while_the_park_is_pending_is_no_decline(self):
-        """KTD4: a park whose flag write failed is not complete, so its empty flag is no hand-clear; once the park is
-        finished, the owner's hand-clear is his decline."""
+        """Next step is written last: a park whose flag write failed is not complete, so its empty flag is no
+        hand-clear; once the park is finished, the owner's hand-clear is his decline."""
         self.issue(fields={"Estimate": 60, "Next step": "Reject"}, comments=[harness.comment(old_record("Reject"))])
         self.gh.fail("mutation:setIssueFieldValue", "GraphQL: something went wrong")
         harness.run_round(self.gh, self.model, "--only", "a#1")
@@ -640,7 +644,7 @@ class RejectSettled(SettleTest):
 
 
 class IdeaSettled(SettleTest):
-    """69-R6 (10A; 5th 1A, 2A, 6A; 6th 1A, 6A): the owner's answer to triage's outside-idea question."""
+    """69-R6: the owner's answer to triage's outside-idea question."""
 
     def test_a_waiting_idea_is_not_re_triaged_and_an_approval_sends_it_to_one_re_triage(self):
         self.idea_park()
@@ -669,7 +673,8 @@ class IdeaSettled(SettleTest):
         self.assertEqual((fc.kept_lines(self.record()), len(self.full_calls())), ([], 1))
 
     def test_a_flag_cleared_by_hand_is_no_approval(self):
-        """10A: the Reject question with a fresh stamp, the flag again and Next step Reject last."""
+        """A hand-clear means not approved: the Reject question with a fresh stamp, the flag again and Next step Reject
+        last."""
         self.idea_park()
         first = stamp_time(self.record())
         self.gh.flag_by_hand("a#1", False)
@@ -683,7 +688,7 @@ class IdeaSettled(SettleTest):
         self.assertNotIn(t.OUTSIDE_IDEA_NOTE, body)
 
     def test_a_forced_re_triage_of_a_hand_cleared_idea_asks_the_reject_question(self):
-        """The full triage reads the hand-clear as the round's settlement does (10A), also with --only."""
+        """The full triage reads the hand-clear as the round's settlement does, also with --only."""
         self.idea_park()
         self.gh.flag_by_hand("a#1", False)
         harness.run_round(self.gh, self.model, "--only", "a#1")
@@ -701,8 +706,8 @@ class IdeaSettled(SettleTest):
         self.assertEqual(fc.kept_lines(self.record()), [])
 
     def test_a_declined_reject_of_an_idea_not_approved_asks_the_idea_question_again(self):
-        """5th 1A: after the 10A Reject, his decline (relayed, by hand, or a re-triage that drops Reject after his own
-        comment) leads to no step but the outside-idea question with a fresh stamp; 6th 1A: a second hand-clear while
+        """After the Reject asked on a hand-clear, his decline (relayed, by hand, or a re-triage that drops Reject after
+        his own comment) leads to no step but the outside-idea question with a fresh stamp; a second hand-clear while
         that decline holds leaves Next step Reject without a question or the flag, and nothing more."""
         for how in ("relayed", "hand", "comment"):
             with self.subTest(how=how):
@@ -736,7 +741,7 @@ class IdeaSettled(SettleTest):
         self.assertNotParked("a#1", "Brainstorm")
 
     def test_an_approved_idea_whose_text_changes_is_asked_again_without_the_model(self):
-        """5th 6A: looked at every round, script only; an unchanged one is left alone."""
+        """A changed approved idea is asked again: checked every round, script only; an unchanged one is left alone."""
         self.approved()
         line = fc.kept_lines(self.record())[0]
         calls = len(self.full_calls())
@@ -750,7 +755,7 @@ class IdeaSettled(SettleTest):
         self.assertQuiet()
 
     def test_an_idea_a_step_returned_to_triage_is_asked_again(self):
-        """6th 6A: the step found the approval stale and set Next step Triage; the next round asks again, by the
+        """The step found the approval stale and set Next step Triage; the next round asks again, by the
         script when it sees the edit, by the full re-triage when its baseline came after the edit."""
         for lost in (False, True):
             with self.subTest(lost_state=lost):
@@ -768,7 +773,7 @@ class IdeaSettled(SettleTest):
 
 
 class SettledWithoutTheField(SettleTest):
-    """69-R3, KTD6: where the repository has no field Question, an answer on GitHub still settles the question; an
+    """69-R3: where the repository has no field Question, an answer on GitHub still settles the question; an
     open question waits without the model, also after a lost state.json."""
 
     def setUp(self):

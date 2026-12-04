@@ -53,7 +53,7 @@ class Model(unittest.TestCase):
 
 
 class UmbrellaFlag(RoundTest):
-    """69-R7 (N8A): an umbrella never carries the flag; one set by hand is cleared and reported in the chat line."""
+    """69-R7: an umbrella never carries the flag; one set by hand is cleared and reported in the chat line."""
 
     def umbrella(self, flag=True, repo_has_field=True):
         if not repo_has_field:
