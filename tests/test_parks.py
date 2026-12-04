@@ -671,6 +671,20 @@ class RejectSettled(SettleTest):
         self.assertEqual(r.state["park_pending"], {})
         self.assertEqual(len(fc.kept_lines(self.record())), 1)
 
+    def test_a_pending_park_is_the_round_s_to_finish_not_to_read_or_select(self):
+        """While a settlement waits to be finished, a change of its issue is not read by the change detection and the
+        issue is not selected for the model in that round."""
+        self.reject_park()
+        self.relay(fc.REJECT_DECLINE)
+        self.gh.fail("item-edit", "GraphQL: something went wrong")         # Next step stays unwritten
+        self.settle()
+        self.gh.edit_issue("a#1", body=BODY + " Also in strings.")          # a changed print
+        calls = len(self.model.calls)
+        r = harness.run_round(self.gh, self.model)
+        self.assertIn("a#1", r.state["park_pending"])
+        self.assertEqual(r.state["priority"]["issues"]["a#1"]["due"], {})
+        self.assertEqual(self.model.calls[calls:], [])
+
     def test_the_dry_run_plans_the_settlement(self):
         self.reject_park()
         self.relay(fc.REJECT_DECLINE)

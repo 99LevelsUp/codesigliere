@@ -176,6 +176,23 @@ class DeployTest(unittest.TestCase):
         self.assert_deployed()
         self.assert_installed(FILES)
 
+    def test_the_module_lands_before_the_script(self):
+        """A cron run between the two moves must never load a new script without its module: on the first deploy of
+        the module (an ImportError in every round until the deploy ends) and on any later one."""
+        self.deployed_without_contract()
+        self.commit({CONTRACT: FILES[CONTRACT]}, "add the module")
+        stubs, log = self.hermes + "-stubs", self.hermes + "-mv.log"
+        os.makedirs(stubs)
+        mv = shutil.which("mv")
+        self.write(stubs, "mv", f'#!/bin/sh\nfor last; do :; done\necho "$last" >>"{log}"\nexec {mv} "$@"\n')
+        os.chmod(os.path.join(stubs, "mv"), 0o755)
+        self.env["PATH"] = stubs + os.pathsep + self.env["PATH"]
+        self.assert_deployed()
+        with open(log) as f:
+            moved = [os.path.relpath(line.strip(), self.hermes) for line in f]
+        self.assertIn(LIVE_CONTRACT, moved)
+        self.assertLess(moved.index(LIVE_CONTRACT), moved.index("scripts/issue-triage.py"))
+
     def test_stamp_without_configuration_and_no_live_configuration_is_allowed(self):
         self.deployed_without_configuration()
         self.commit({"hermes/triage-config.json": FILES["hermes/triage-config.json"]}, "add configuration")
