@@ -3057,6 +3057,9 @@ def apply_full(issue, r, cands, run, rec):
         if park:                                   # saved before the record, for finish_parks
             pending[key] = dict(kind=park, next_step=PARK_STEPS[park], before=issue["next_step"])
             run.save()
+        elif withdraw:                             # the same for the flag clear and Next step of a withdrawal
+            pending[key] = dict(kind=None, next_step=r["next_step"], before=issue["next_step"], flag=False)
+            run.save()
         step = "Triage" if issue["estimate"] is None else "Triage (again)"
         add_estimate_row(issue, estimate_row(today_cz(), step, r["minutes"], issue["estimate"], r["estimate_basis"]))
     priority_field = [("Priority", {"option": priority})] if priority else []
@@ -4003,11 +4006,12 @@ def load_state():
     state["dup_pending"] = {k: v for k, v in entries.items() if flag_entry(v)}
     # triage's own questions: a park whose record was written but whose flag or Next step may not have been
     # (finish_parks), and a park written while its repository had no field Question (catch_up_flags)
-    # (a settlement's entry carries the flag it leaves: cleared, or set for a question asked afresh)
+    # (a settlement's entry carries the flag it leaves: cleared, or set for a question asked afresh; a re-triage that
+    # withdraws its own question leaves the flag cleared and the model's Next step)
     def pending_ok(v):
         flag = v.get("flag", True) if isinstance(v, dict) else None
         return (isinstance(flag, bool) and (v.get("kind") is None or v.get("kind") in PARK_STEPS)
-                and v.get("next_step") in ("Reject", RETRIAGE)
+                and v.get("next_step") in (("Reject", RETRIAGE) if flag or v.get("kind") else REQUIRED_FIELDS["Next step"])
                 and (not flag or (v.get("kind") and v["next_step"] == PARK_STEPS[v["kind"]]))
                 and (v.get("before") is None or isinstance(v.get("before"), str)))
     state["park_pending"] = {k: v for k, v in _items(state.get("park_pending")) if pending_ok(v)}

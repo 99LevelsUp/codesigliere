@@ -166,6 +166,25 @@ class RejectPark(ParkTest):
         self.assertEqual(self.mine(r)[-2:], [("flag", "a#1", False), ("field", "a#1", "Next step", "Debug")])
         self.assertNotParked("a#1", "Debug")
 
+    def test_an_interrupted_withdrawal_is_finished_by_the_next_round(self):
+        """The withdrawal's pending entry is saved before the record, so a failed flag clear leaves no issue whose
+        record asks nothing while the flag and the old Next step stay."""
+        self.issue()
+        self.model.results["a#1"] = R(next_step="Reject")
+        harness.run_round(self.gh, self.model)
+        self.model.results["a#1"] = R(next_step="Debug")
+        self.gh.fail("mutation:deleteIssueFieldValue", "GraphQL: something went wrong", times=1)
+        r = harness.run_round(self.gh, self.model, "--only", "a#1")
+        self.assertEqual(fc.parse_decision(self.record()), (None, []))
+        self.assertEqual((self.gh.issue("a#1")["flag"], self.gh.fields("a#1")["Next step"]), (True, "Reject"))
+        self.assertIn("a#1", r.state["park_pending"])
+        again = harness.run_round(self.gh, self.model)
+        self.assertEqual(self.mine(again), [("ledger", "a#1", "triage"), ("flag", "a#1", False),
+                                            ("field", "a#1", "Next step", "Debug")])
+        self.assertEqual(len(self.model.calls), 2)                 # no third model call
+        self.assertNotParked("a#1", "Debug")
+        self.assertEqual(again.state["park_pending"], {})
+
     def test_a_flag_of_a_step_s_question_is_left_to_the_questioner(self):
         """Triage's own Open question is older than a step's: the flag is the step's, and the re-triage leaves it."""
         brainstorm = (t.BRAINSTORM_MARK + "\n## Brainstorm paused (01.12.2026, Codesigliere)\n\nAnalysis.\n\n"
