@@ -52,7 +52,8 @@ until the title or body changes, and an outside idea reaches no step without an 
 title and body. Each round, before the selection and without the model, the parks the owner answered on GitHub are
 settled (a relayed answer, his own comment, or the flag cleared by hand on a complete park): the record gets the kept
 line and its Next step row first, then the flag is cleared (or set again for the next question), then Next step,
-mostly Triage, which only scripts set and which runs one full re-triage.
+mostly Triage, which is never the model's choice (the scripts set it, and a step whose take check finds a stale
+approval) and which runs one full re-triage.
 
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
@@ -99,7 +100,8 @@ BACKLOG, ANALYZED, PLANNED, DONE = "Backlog", "Analyzed", "Planned", "Done"
 # an umbrella shows the least advanced phase of its sub-issues; a Status the script does not know ranks as Backlog
 UMBRELLA_RANK = {BACKLOG: 1, ANALYZED: 2, PLANNED: 3, DONE: 4}
 RANK_STATUS = {1: BACKLOG, 2: ANALYZED, 3: PLANNED, 4: DONE}
-# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is set only by scripts
+# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is never the model's: the
+# scripts set it, and so does a step whose take check finds a stale approval
 OPEN_STEPS = ("Ideate", "Brainstorm", "Debug", "Reject")
 RETRIAGE = "Triage"
 ISSUE_TYPES = ("Bug", "Feature", "Task")
@@ -556,7 +558,7 @@ def wanted_mode(s, state):
         return "full"
     if s["next_step"] not in REQUIRED_FIELDS["Next step"]:
         return None         # an old option (Decide, between the migration's rename and move): no model call, no write
-    # Triage is the script's own Next step (only scripts set it); without the flag and with no park of triage's own
+    # Triage is never the model's Next step (scripts, or a step's take check); without the flag and with no park of its own
     # waiting, the owner has answered (or a step returned the issue), so the full re-triage sets a real Next step
     if s["next_step"] == RETRIAGE and not s.get("flag") and not any(
             s["key"] in state.get(k, {}) for k in ("park_pending", "parks_unflagged")):

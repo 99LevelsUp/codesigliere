@@ -66,7 +66,8 @@ NEEDS_DECISION, REJECT_PROPOSED, DECIDE, TRIAGE, REJECT, BACKLOG = (
 OLD_STATUS = (NEEDS_DECISION, REJECT_PROPOSED)
 RENAMES = {"Status": {"Ready": "Analyzed", "In progress": "Planned"}}
 ADDED = {"Next step": ({"name": TRIAGE, "color": "PURPLE",
-                        "description": "A full re-triage after the owner's answer; set only by scripts"},)}
+                        "description": "A full re-triage after the owner's answer; set by scripts or a step's take check, "
+                                       "never the model"},)}
 REMOVED = {"Status": OLD_STATUS, "Next step": (DECIDE,)}
 # the note the script before bundle #70 put at the top of an outside idea's triage record
 OLD_OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits in Needs decision for the owner to approve it "
