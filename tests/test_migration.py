@@ -9,6 +9,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -115,6 +117,46 @@ class Foundation(MigrationTest):
             with self.subTest(name=name):
                 self.assertFalse(isinstance(value, str) and value.startswith(live)
                                  and not (value + os.sep).startswith(harness.DATA + os.sep), f"{name} points to ~/.hermes")
+
+
+    def test_the_tool_runs_by_path_with_its_own_loader(self):
+        tool = os.path.join(harness.ROOT, "tools", "migrate-status-model.py")
+        r = subprocess.run([sys.executable, tool, "--help"], capture_output=True, text=True, timeout=60,
+                           env={"PATH": os.environ.get("PATH", ""), "HOME": harness.DATA})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for command in ("snapshot", "rename", "move", "remove", "diff", "restore"):
+            self.assertIn(command, r.stdout)
+
+
+class Boards(MigrationTest):
+    def test_every_page_of_a_board_is_read(self):
+        for n in range(1, 101):
+            self.issue(n, "Backlog", "Brainstorm")
+        self.issue(101, "Needs decision", None)
+        self.issue(102, "Backlog", "Brainstorm", parent="a#101")       # a#101 is an umbrella on the second page
+        out = self.ok("snapshot", "--apply")
+        self.assertIn("102 items", out)
+        self.ok("rename", "--apply")
+        code, out = self.cli("remove", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("a#101", out)
+
+    def test_both_projects_move_and_come_back(self):
+        second = self.gh.add_project("o", 2, {"b": {}}, options={"Status": OLD_STATUS, "Next step": OLD_NEXT})
+        self.issue(2, "Reject proposed", "Reject", [record("Reject")])
+        self.gh.add_issue("b", 5, title="Issue 5", body="Body of issue 5.", type="Task", project=second,
+                          fields={**FIELDS, "Status": "Ready", "Next step": "Decide"},
+                          comments=[harness.comment(record("Brainstorm"))])
+        self.ok("snapshot", "--apply")
+        self.ok("rename", "--apply")
+        self.ok("move", "--apply")
+        self.assertEqual(self.gh.fields("b#5", second), {**FIELDS, "Status": "Analyzed", "Next step": "Triage"})
+        self.assertEqual((self.status(2), self.flag(2)), ("Backlog", True))
+        self.assertIn("Triage", second["options"]["Next step"])
+        self.ok("restore", "--apply")
+        self.assertEqual(self.gh.fields("b#5", second), {**FIELDS, "Status": "Ready", "Next step": "Decide"})
+        self.assertEqual(list(second["options"]["Next step"]), list(OLD_NEXT))
+        self.assertEqual((self.status(2), self.flag(2)), ("Reject proposed", False))
 
 
 class Snapshot(MigrationTest):
@@ -442,6 +484,19 @@ class Restore(MigrationTest):
         writes = len(self.gh.writes)
         self.ok("restore", "--apply")
         self.assertEqual(self.gh.writes[writes:], [])
+
+    def test_a_finished_restore_lets_the_migration_start_again(self):
+        self.board()
+        self.migrate()
+        self.ok("restore", "--apply")
+        self.gh.board_edit("a#5", "Next step", "Ideate")
+        out = self.ok("snapshot", "--apply")                        # a fresh reference for the second attempt
+        self.assertNotIn("refused", out)
+        self.migrate()
+        self.assertEqual((self.status(2), self.next_step(8), self.flag(2)), ("Backlog", "Triage", True))
+        self.ok("restore", "--apply")
+        self.assertEqual((self.status(2), self.next_step(8), self.flag(2), self.next_step(5)),
+                         ("Reject proposed", "Decide", False, "Ideate"))
 
     def test_restore_leaves_and_reports_what_changed_after_the_move(self):
         self.board()

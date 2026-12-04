@@ -31,7 +31,8 @@ first. The commands, in the runbook's order:
   restore   the rollback: the old options back (renamed back with their ids, removed ones re-created with their
             attributes), then every item's Status, Next step, flag and triage record back to the snapshot where it
             still holds what rename or move wrote, then Triage removed while no item holds it. Everything changed
-            since is listed for the owner and left as it is.
+            since is listed for the owner and left as it is. A finished restore ends the attempt: the next
+            snapshot may start another one.
 Writes are paced at one a second; the first failed write stops the command, and its report so far is kept.
 Snapshots and reports live in DIR. The tool reuses the triage script's GitHub access, configuration and project
 registry and the park contract; it runs with the cron paused (runbook step 1).
@@ -253,8 +254,7 @@ def write_options(run, command, project, field, wanted):
     update_options(project, field, [dict(o) for o in wanted])
     discover(project)
     now = {o["name"]: o["id"] for o in project.attrs[field]}
-    expected = [o["name"] for o in wanted]
-    if list(now) != expected or any(o.get("id") and now[o["name"]] != o["id"] for o in wanted):
+    if set(now) != {o["name"] for o in wanted} or any(o.get("id") and now[o["name"]] != o["id"] for o in wanted):
         raise RuntimeError(f"{project} {field}: the options read back as {now}, not as written")
 
 
@@ -266,7 +266,10 @@ class Run:
                 self.state = json.load(f)
         except FileNotFoundError:
             self.state = {}
-        self.moves = read_lines(MOVES)
+        # a finished restore ends an attempt: only the moves after it count (a new snapshot may start another)
+        lines = read_lines(MOVES)
+        last = max((i for i, x in enumerate(lines) if x.get("restored")), default=-1)
+        self.moves = lines[last + 1:]
         # the items whose move started but did not finish (a failed write): key -> the plan it followed
         self.unfinished, self.wrote = {}, {}
         for x in self.moves:
@@ -741,6 +744,8 @@ def cmd_restore(run):
                 else:
                     write_options(run, "restore", p, field, [x for x in p.attrs[field] if x["name"] != o["name"]])
     run.say(f"restore: {reverted} values {'put back' if run.apply else 'to put back'}, {listed} listed for the owner")
+    if run.apply and run.moves:
+        append(MOVES, {"restored": True})
     return 0
 
 
