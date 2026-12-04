@@ -12,8 +12,10 @@ import itertools
 import os
 import re
 import sys
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import harness
 
@@ -463,6 +465,43 @@ class Settlement(unittest.TestCase):
         self.assertSettled(settle([rec, relayed(rec, {1: "d", 3: "a", 2: "c"}, at(2))]), fc.OPEN, {2: "c"})
         first, second = relayed(rec, {1: "a"}, at(2)), relayed(rec, {1: "b", 2: "c"}, at(3))
         self.assertSettled(settle([rec, first, second]), fc.ANSWERED, {1: "a", 2: "c"})
+
+
+class AnswerComment(unittest.TestCase):
+    """66-R8: the relayed comment that holds the answer settlement counts comes from the contract, by the same rule,
+    so triage links the owner's answer without a second copy of the matching."""
+
+    def answering(self, comments, question=1):
+        rec = fc.newest_step_record(comments, OWNER)
+        return fc.answer_comment(fc.parse_decision(rec["body"]), rec, comments, OWNER, question)
+
+    def test_the_comment_of_the_answer_settlement_counts(self):
+        rec = record(PARSED, at(0))
+        invalid, only_q2 = relayed(rec, {1: "x"}, at(2)), relayed(rec, {2: "c"}, at(3))
+        first, second = relayed(rec, {1: "b"}, at(4)), relayed(rec, {1: "a", 2: "a"}, at(5))
+        comments = [rec, invalid, only_q2, first, second]
+        self.assertEqual(settle(comments).letters, {1: "b", 2: "c"})
+        self.assertIs(self.answering(comments), first)
+        self.assertIs(self.answering(comments, 2), only_q2)
+
+    def test_only_the_owners_series_for_the_records_current_stamp(self):
+        rec = record(PARSED, at(0))
+        old = fc.Stamp(at(-10), fc.decision_fingerprint(PARSED))
+        comments = [rec, relayed(rec, {1: "a"}, at(2), stamp=old), relayed(rec, {1: "a"}, at(3), link=LINK),
+                    relayed(rec, {1: "a"}, at(4), author="x", association="NONE"), comment("Take (a).", at(5))]
+        self.assertIsNone(self.answering(comments))
+        self.assertIsNone(self.answering([rec]))
+
+    def test_triage_links_the_contracts_answer(self):
+        rec = triage_record(at(0))
+        answer_c = relayed(rec, {1: "a"}, at(2))
+        issue = {"comments": [rec, answer_c], "repo": "a"}
+        view = t.Park(rec, rec["body"], "reject", None, [], False, None, True)
+        with mock.patch.object(t, "proj", lambda _: types.SimpleNamespace(owner=OWNER)):
+            self.assertEqual(t.answer_link(issue, view), answer_c["url"])
+            with mock.patch.object(fc, "answer_comment", return_value=None) as contract:
+                self.assertIsNone(t.answer_link(issue, view))
+        contract.assert_called_once()
 
 
 def kept_record(*lines):

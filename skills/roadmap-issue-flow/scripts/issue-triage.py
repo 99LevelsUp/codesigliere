@@ -2576,18 +2576,10 @@ def park_view(issue, run):
 
 
 def answer_link(issue, view):
-    """The link to the owner's relayed comment that gave the answer to the question of view's record (the first valid
-    answer wins, as in flow_contract.settlement), or None."""
-    target = flow_contract.COMMENT_LINK_RE.fullmatch(view.record.get("url") or "")
-    stamp = flow_contract.decision_stamp(view.body, view.record)
-    letters = {o["letter"] for o in PARK_BLOCKS[view.kind]()[0]["options"]}
-    for c in issue["comments"]:
-        found = flow_contract.by_owner(c, proj(issue).owner) and flow_contract.parse_relayed(c["body"])
-        link = flow_contract.COMMENT_LINK_RE.fullmatch((found or {}).get("record") or "")
-        if (found and target and link and link[1] == target[1] and found["stamp"] == stamp
-                and any(a["q"] == 1 and a["letter"] in letters for a in found["answers"])):
-            return own_link(c)
-    return None
+    """The link to the owner's relayed comment that gave the answer to the question of view's record, as the contract
+    finds it, or None."""
+    return own_link(flow_contract.answer_comment(flow_contract.parse_decision(view.body), view.record,
+                                                 issue["comments"], proj(issue).owner))
 
 
 def owner_decisions(issue, view):

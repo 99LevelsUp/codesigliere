@@ -9,8 +9,8 @@ flag by hand. This module holds:
     questions they answer, because records are edited in place;
   - the fixed questions triage asks itself (reject_block, outside_idea_block);
   - the skeleton of a relayed comment (render_relayed, parse_relayed);
-  - which record holds the current decision (newest_step_record), the answers after it (answers_after) and whether
-    it is settled (settlement);
+  - which record holds the current decision (newest_step_record), the answers after it (answers_after), whether
+    it is settled (settlement) and which relayed comment holds the answer that counts (answer_comment);
   - the owner's own words (owner_comment) and what a step checks before it takes an issue (is_waiting, take_check,
     with the approval line of an outside idea and its text digest);
   - the flag's writers and reader (set_flag, clear_flag, flag_value).
@@ -407,6 +407,12 @@ def answers_after(record, comments, owner):
     point to the record and name its current stamp (a series naming another stamp of it is ignored). Own comments: his
     own words, and his relayed comments without the skeleton or about another record (still his decision, N19A),
     created after the stamp's time. Other accounts never count."""
+    series, own = _answers(record, comments, owner)
+    return [s for s, _ in series], own
+
+
+def _answers(record, comments, owner):
+    """answers_after with each series paired with the comment that holds it."""
     stamp = decision_stamp(record["body"], record)
     if stamp is None:
         return [], []
@@ -420,12 +426,32 @@ def answers_after(record, comments, owner):
             found = parse_relayed(c["body"])
             if found is not None and target is not None and _comment_number(found["record"]) == target:
                 if found["stamp"] == stamp:
-                    series.append(found)
+                    series.append((found, c))
             elif after:
                 own.append(c)
         elif after and owner_comment(c, owner):
             own.append(c)
     return series, own
+
+
+def _first_answers(decision, series):
+    """({question: (letter, comment)}, valid letters per question): the first valid answer to each question of
+    decision ((questions, errors) of parse_decision) among series, (series, comment) pairs in order."""
+    questions, errors = decision
+    valid = {q["number"]: {o["letter"] for o in q["options"]} for q in questions or ()} if not errors else {}
+    first = {}
+    for s, c in series:
+        for a in s["answers"]:
+            if a["letter"] in valid.get(a["q"], ()):
+                first.setdefault(a["q"], (a["letter"], c))
+    return first, valid
+
+
+def answer_comment(decision, record, comments, owner, question=1):
+    """The owner's relayed comment that holds the answer settlement counts for question of record's decision (the
+    first valid one), or None."""
+    first, _ = _first_answers(decision, _answers(record, comments, owner)[0])
+    return first.get(question, (None, None))[1]
 
 
 def settlement(decision, answers, own_comments, flag, park_complete):
@@ -434,13 +460,8 @@ def settlement(decision, answers, own_comments, flag, park_complete):
     OwnComment when the owner wrote after it, else HandCleared when the flag is empty (False, not None: a repository
     without the field never clears it) on a complete park, else Unparsable or Open. The evidence comes first because the
     job that settles a question clears the flag itself."""
-    questions, errors = decision
-    letters = {}
-    valid = {q["number"]: {o["letter"] for o in q["options"]} for q in questions or ()} if not errors else {}
-    for s in answers:
-        for a in s["answers"]:
-            if a["letter"] in valid.get(a["q"], ()):
-                letters.setdefault(a["q"], a["letter"])
+    first, valid = _first_answers(decision, ((s, None) for s in answers))
+    letters = {q: letter for q, (letter, _) in first.items()}
     if valid and len(letters) == len(valid):
         return Settlement(ANSWERED, letters, None)
     if own_comments:
