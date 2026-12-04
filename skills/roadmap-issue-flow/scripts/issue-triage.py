@@ -1728,10 +1728,25 @@ def dup_named(body):
     return named
 
 
-def left_reject(s):
-    """Whether the owner took an issue out of Reject: open and a Next step other than Reject. An empty Next step (a
-    reset, a re-scope by a brainstorm) never is."""
-    return s["open"] and s["next_step"] not in (None, "Reject")
+def left_reject(issue, view, state):
+    """Whether the owner took a loaded open issue out of the Reject of its newest triage record (view, park_view),
+    on his evidence only (N15A): he set a Next step other than Reject himself while the record's row still says Reject
+    (triage and the questioner write that row before Next step when they settle), or he declined the Reject question
+    for the current title and body, by a relayed answer or by clearing its flag by hand (P5A). An empty Next step (a
+    reset), his own comment (the re-triage reads it), triage's own drop and a write of the script still pending never
+    are."""
+    key = issue["key"]
+    if not issue["open"] or key in state["dup_pending"] or key in state.get("park_pending", {}):
+        return False
+    if (next_row(view.body) or [None, None])[1] == "Reject" and issue["next_step"] not in (None, "Reject"):
+        return True
+    s = view.settled
+    if not (view.kind == "reject" and s and view.asked == flow_contract.text_digest(issue["title"], issue["body"])):
+        return False
+    if s.state == flow_contract.ANSWERED:
+        return s.letters.get(1) == flow_contract.REJECT_DECLINE
+    return (s.state == flow_contract.HAND_CLEARED
+            and flow_contract.newest_step_record(issue["comments"], proj(issue).owner) is view.record)
 
 
 def rejected_line(key, index, why):
@@ -1741,18 +1756,21 @@ def rejected_line(key, index, why):
     return f"- {head}: {why}"
 
 
-def own_rejections(record, issue, index):
+def own_rejections(record, issue, run):
     """The pairs that the owner rejected in the issue's own triage record, by key, each with the line that the next
-    record keeps: a line under DUP_REJECTED word for word, and a pair that flagged the issue once its fields show that
-    the owner took it out of Reject. GitHub is their memory, so a lost state.json loses none of them."""
-    out, left = {}, left_reject(issue)
-    for label, lines in dup_groups(record):
+    record keeps: a line under DUP_REJECTED word for word, and a pair that flagged the issue once the owner took it out
+    of Reject (left_reject). GitHub is their memory, so a lost state.json loses none of them."""
+    groups = dup_groups(record)
+    left = any(label in (DUP_FLAGGED, DUP_ALSO) for label, _ in groups) and left_reject(
+        issue, park_view(issue, run), run.state)
+    out = {}
+    for label, lines in groups:
         for line in lines:
             key = line_key(line[2:])
             if label == DUP_REJECTED:
                 out.setdefault(key, line)
             elif label in (DUP_FLAGGED, DUP_ALSO) and left:
-                out.setdefault(key, rejected_line(key, index, TAKEN_OUT))
+                out.setdefault(key, rejected_line(key, run.index, TAKEN_OUT))
     return out
 
 
@@ -2042,7 +2060,7 @@ def duplicate_check(issue, cands, run, record=None, rewrite=True, whole=False):
     not checked, with its other writes going on. The rejected pairs of the record are carried in any case, so no failure
     loses one."""
     check = DupCheck()
-    check.carried = own_rejections(record, issue, run.index)
+    check.carried = own_rejections(record, issue, run)
     try:
         if run.check_down:
             raise Outage(CHECK_DOWN)
@@ -2196,17 +2214,22 @@ def with_related_lines(body, lines):
 def flag_in_record(pairs, run):
     """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen one)
     in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says Reject,
-    its old Next step and reason become the first alternative, its related line for each original is script-built. Then,
-    as in full mode: the links, the record, the duplicate marking (mark_or_hold), the ledger, and Next step Reject last
-    (finish_flag; an entry saved in state's dup_pending before the record lets finish_flags complete them in a later
-    round when one fails); Priority is left as it is. A closed issue, an umbrella,
-    one off the board or one without a record that can take the flag is left alone. Returns its report line, or None."""
+    its old Next step and reason become the first alternative, its related line for each original is script-built, and
+    it parks the Reject as full mode does: the Flag row, and the script-built Reject question as its last section. Then,
+    as in full mode: the links, the record, the duplicate marking (mark_or_hold), the ledger, the flag, and Next step
+    Reject last (finish_flag; an entry saved in state's dup_pending before the record lets finish_flags complete them
+    in a later round when one fails); Priority is left as it is. A closed issue, an umbrella, one off the board, one
+    without a record that can take the flag, and one that waits for the owner (its flag is set, its record holds a
+    question, or a park of it is half written) are left alone. Returns its report line, or None."""
     key = pairs[0]["duplicate"]["key"]
     repo, _, n = key.partition("#")
     s = load_issue(repo, int(n), lean=True)
     found = find_comment(s, TRIAGE_MARK)
     if not (s["open"] and not s["subs_total"] and s["item"] and found and flaggable(found[1])):
         log(f"{key}: a probable duplicate left alone: its record cannot take the flag")
+        return None
+    if s["flag"] or key in run.state["park_pending"] or flow_contract.parse_decision(found[1]) != (None, []):
+        log(f"{key}: a probable duplicate left alone: it waits for the owner")
         return None
     body = with_dup_block(found[1], flag_groups(pairs, key) + dup_groups(found[1]))
     row = next_row(body)
@@ -2215,16 +2238,24 @@ def flag_in_record(pairs, run):
     alternative = f"- **{row.group(1)} (the step before the flag; {ALTERNATIVE_NOTE})**: {row.group(2)}"
     body = ALTERNATIVES_RE.sub(lambda m: m.group(1) + alternative + (
         "" if m.group(2) == bullets([]) else "\n" + m.group(2)) + m.group(3), body, count=1)
-    body = finish_body([with_related_lines(body, {
-        p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs})])
+    body = with_related_lines(body, {
+        p["original"]["key"]: related_lines([(p["original"]["cand"], DUP_RELATED)], ())[0] for p in pairs})
+    table = DECISIONS_RE.search(body)
+    old_row = FLAG_ROW_RE.search(body, table.start(1), table.end(1))
+    flag = park_flag_row(s)
+    body = (body[:old_row.start()] + flag + body[old_row.end():] if old_row
+            else body[:table.end(1)] + flag + "\n" + body[table.end(1):])
+    body = parked(finish_body([body]) + "\n\n" + flow_contract.render_decision(PARK_BLOCKS["reject"](), utc_now()),
+                  "reject")                     # fails before any write
     changes = []
     link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
                  run, changes)
-    pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])),
-                   status=s["status"])
+    pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])), flagged=False)
     if run.dry:
         save_dry(s, body)
         mark_or_hold(s, pairs[0], run, changes)
+        if proj(s).question(repo):
+            changes.append("flag set")
     else:
         run.state["dup_pending"][key] = pending        # saved before the record: a later failure is finished (F2)
         run.save()
@@ -2243,18 +2274,30 @@ def flag_changes(s, pending, changes):
 
 def finish_flag(s, pending, run, changes):
     """The writes of a flag after its record (flag_in_record, finish_flags): the duplicate marking or the note that it
-    waits for the owner, the ledger and Next step Reject last; then the observation cache takes the issue and the
-    pending entry goes. A failed write raises, and the pending entry stays for the next round."""
+    waits for the owner, the ledger, the flag (the pending entry then says it is set, so a flag found empty later is
+    the owner's), and Next step Reject last; then the observation cache takes the issue and the pending entry goes.
+    Without the field Question the flag follows once it exists (catch_up_flags). A failed write raises, and the pending
+    entry stays for the next round."""
     key = s["key"]
     if MARK_DUPLICATES and pending["held"]:
         changes.append(MARK_HELD[2:])
     else:
         mark_duplicate(s, pending["originals"][0], run, changes)
+    ids = proj(s).question(s["repo"])
+    if ids and not pending["flagged"] and not s["flag"]:
+        changes.append("flag set")
     write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
                       status=s["status"], next_step="Reject"), flag_changes(s, pending, changes))
+    if ids and not pending["flagged"]:
+        if not s["flag"]:
+            set_flag(s, run.dry, [])
+        pending["flagged"] = True
+        run.save()
     set_field(s, "Next step", option="Reject")
     if key in run.index:     # the observation pass of this round reads the index, which holds the round's start
-        run.index[key]["next_step"] = "Reject"
+        run.index[key].update(next_step="Reject", flag=s["flag"])
+    if not ids:
+        run.state["parks_unflagged"][key] = "reject"
     run.state["dup_flags"][key] = pending["originals"]
     run.state["dup_pending"].pop(key, None)
     run.save()
@@ -2262,11 +2305,12 @@ def finish_flag(s, pending, run, changes):
 
 def finish_flags(run):
     """F2: the flags whose record was written in an earlier round but whose later writes failed (state's
-    dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger and Next step
-    Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
-    original (the record write failed or the owner edited it). When the owner changed its Status meanwhile, the
-    observation pass takes it (dup_flags), which records a rejection. A failed read or write waits for the next round;
-    a dry run leaves the entries alone."""
+    dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger, the flag and Next
+    step Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
+    original (the record write failed, the owner edited it, or a re-triage rewrote it, which withdraws its own open
+    question with the flag). When the owner cleared the flag it set meanwhile (P5A) or Next step is Reject already,
+    the observation pass takes it (dup_flags), which reads whether he rejected the pair; a change of the Status, the
+    phase only, is no answer. A failed read or write waits for the next round; a dry run leaves the entries alone."""
     pending = run.state["dup_pending"]
     for key, entry in list(pending.items()) if not run.dry else ():
         repo, _, n = key.partition("#")
@@ -2280,7 +2324,7 @@ def finish_flags(run):
                 pending.pop(key)
                 run.save()
                 continue
-            if s["status"] != entry["status"] or s["next_step"] == "Reject":
+            if s["next_step"] == "Reject" or (entry["flagged"] and s["flag"] is False):
                 run.state["dup_flags"][key] = entry["originals"]       # the observation pass reads what happened
                 pending.pop(key)
                 run.save()
@@ -2334,22 +2378,26 @@ def observe_flags(run):
     """The observation pass over the issues the script flagged (state's dup_flags, only a cache). One the owner took
     out of Reject gets the pairs that flagged it moved under DUP_REJECTED in its record, read fresh; the report
     reminds him to undo a duplicate marking by hand where one names such an original; MODEL_STATS gets the outcome
-    of those judgements. A closed issue leaves the cache, one still in Reject or reset (an empty Next step) waits,
-    and a failed read or write waits for the next round."""
+    of those judgements. A closed issue and one whose record no longer flags it leave the cache; one still in Reject,
+    reset (an empty Next step) or not taken out by the owner (left_reject) waits, and a failed read or write waits for
+    the next round."""
     flags = run.state["dup_flags"]
     for key, originals in list(flags.items()):
         s = run.index.get(key)
         if not (s and s["open"]):
             flags.pop(key)
             continue
-        if not left_reject(s):
+        if s["next_step"] in (None, "Reject"):
             continue
         try:
             comments = issue_comments(s)
             found = newest_record(comments, TRIAGE_MARK)
             groups = dup_groups(found and found[1])
             keys = [line_key(x[2:]) for label, lines in groups if label in (DUP_FLAGGED, DUP_ALSO) for x in lines]
-            if keys:       # still flagged in the record: GitHub, not the cache, says what to record
+            if keys:       # still flagged in the record: GitHub, not the cache, says whether the owner rejected it
+                issue = load_issue(s["repo"], s["number"], lean=True)
+                if not left_reject(issue, park_view(issue, run), run.state):
+                    continue
                 kept = [g for g in groups if g[0] not in (DUP_FLAGGED, DUP_ALSO)]
                 lines = [rejected_line(k, run.index, TAKEN_OUT) for k in keys]
                 rejected = next((g for g in kept if g[0] == DUP_REJECTED), None)
@@ -2357,7 +2405,9 @@ def observe_flags(run):
                     rejected[1][:0] = lines
                 else:
                     kept.insert(0, [DUP_REJECTED, lines])
-                body = finish_body([with_dup_block(found[1], kept)])
+                cut = found[1].rfind("\n\n" + flow_contract.DECISION_HEADING + "\n")    # the question stays last
+                head, block = (found[1][:cut], found[1][cut:]) if cut >= 0 else (found[1], "")
+                body = finish_body([with_dup_block(head, kept)]) + block
                 numbers = marked_numbers(comments)
                 marked = [k for k in keys if int(k.partition("#")[2]) in numbers]
                 if run.dry:
@@ -2868,7 +2918,6 @@ def apply_full(issue, r, cands, run, rec):
         rec["next_step"] = "Reject"
     picks = [x for x in picks if x[0]["key"] not in links] + [x for k, x in links.items() if k not in issue["related"]]
     force = {k: related_lines([x], ())[0] for k, x in links.items()}
-    dup = dup_block(check, issue["key"])
     # the N16A guards, in the script (69-R5, 69-R6): an outside idea is one by an outside account or, without a
     # parent, one whose Source line names an outside author (5th 3A), of any type (6th 5A, 1B)
     view = park_view(issue, run)
@@ -2895,8 +2944,15 @@ def apply_full(issue, r, cands, run, rec):
     digest, s = flow_contract.text_digest(issue["title"], issue["body"]), view.settled
     if (view.kind == "reject" and s and s.state == flow_contract.OWN_COMMENT and r["next_step"] != "Reject"
             and not declined and view.asked == digest and own_link(s.comment)):
-        # 9A: after the owner's own comment on triage's Reject, a re-triage that drops the Reject keeps his decline
+        # 9A: after the owner's own comment on triage's Reject, a re-triage that drops the Reject keeps his decline,
+        # and the pairs that flagged the issue as a probable duplicate count as rejected by him (N15A)
         kept.append(flow_contract.decline_line(today_cz(), own_link(s.comment), digest))
+        judged = {p[side]["key"] for p in confirmed(check) for side in ("original", "duplicate")}
+        for label, lines in dup_groups(view.body):
+            for k in (line_key(x[2:]) for x in lines if label in (DUP_FLAGGED, DUP_ALSO)):
+                if k not in judged:
+                    check.carried.setdefault(k, rejected_line(k, run.index, TAKEN_OUT))
+    dup = dup_block(check, key)
     flag_ids = proj(issue).question(issue["repo"])
     flag_row = block = ""
     if park:
@@ -3875,12 +3931,19 @@ def load_state():
     # the issues the script flagged, with their originals: a cache for the observation pass, never the memory
     state["dup_flags"] = {k: v for k, v in _items(state.get("dup_flags"))
                           if isinstance(v, list) and all(isinstance(x, str) for x in v)}
-    # the flags whose record was written but whose marking, ledger or Next step may not have been (F2): finish_flags
-    state["dup_pending"] = {k: v for k, v in _items(state.get("dup_pending"))
-                            if isinstance(v, dict) and isinstance(v.get("originals"), list) and v["originals"]
-                            and all(isinstance(x, str) for x in v["originals"]) and isinstance(v.get("held"), bool)
-                            and (v.get("status") is None or isinstance(v.get("status"), str))
-                            and isinstance(v.get("moved", False), bool)}
+    # the flags whose record was written but whose marking, ledger, flag or Next step may not have been (F2):
+    # finish_flags; flagged says that the flag was set, so a flag found empty later is the owner's. An entry of the
+    # shape from before the flag (it moved a Status option that is gone) cannot be finished, so it goes with a notice
+    def flag_entry(v):
+        return (isinstance(v, dict) and set(v) == {"originals", "held", "flagged"} and isinstance(v["originals"], list)
+                and v["originals"] and all(isinstance(x, str) for x in v["originals"]) and isinstance(v["held"], bool)
+                and isinstance(v["flagged"], bool))
+    entries = dict(_items(state.get("dup_pending")))
+    old = [k for k, v in entries.items() if isinstance(v, dict) and ("status" in v or "moved" in v)]
+    if old:
+        log(f"state.json: an interrupted duplicate flag of the shape before the flag dropped: {', '.join(old)} (its "
+            "record may say Next step Reject while Next step is not; the owner checks it)")
+    state["dup_pending"] = {k: v for k, v in entries.items() if flag_entry(v)}
     # triage's own questions (KTD4, KTD6): a park whose record was written but whose flag or Next step may not have been
     # (finish_parks), and a park written while its repository had no field Question (catch_up_flags)
     # (a settlement's entry, KTD7, carries the flag it leaves: cleared, or set for a question asked afresh)
