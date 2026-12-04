@@ -6,6 +6,8 @@ Standard library only: python3 -m unittest discover -s tests
 import json
 import os
 import re
+import time
+import types
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -33,13 +35,15 @@ class Base(unittest.TestCase):
         self.state = {"config_noticed": {}}
 
     def configure(self):
-        """configure() against the fake GitHub, as a round starts; returns the notices."""
+        """configure() against the fake GitHub, as a round starts, without real back-off sleeps; returns the
+        notices."""
         path = os.path.join(harness.DATA, "config-under-test.json")
         with open(path, "w") as f:
             json.dump(self.gh.config(), f)
         harness.reset()
         notices = []
-        with mock.patch.object(t, "run", self.gh.run):
+        with mock.patch.object(t, "run", self.gh.run), \
+                mock.patch.object(t, "time", types.SimpleNamespace(time=time.time, sleep=lambda s: None)):
             t.configure(path, self.state, notices)
         return notices
 

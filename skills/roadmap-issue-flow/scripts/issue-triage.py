@@ -306,8 +306,8 @@ DISCOVER_Q = ("query($owner:String!,$n:Int!){repositoryOwner(login:$owner){"
               f"... on Organization{{projectV2(number:$n){{{_PROJECT_SEL}}}}}}}}}")
 TYPES_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  issueTypes(first:25){nodes{id name}}}}"""
-# the repository's issue fields, for the flag (69-R3); the shape is not confirmed against GitHub yet (A1, checked live
-# by the migration's dry run)
+# the repository's issue fields, for the flag (69-R3); the shape is not confirmed against GitHub yet (A1: the PR1
+# deploy checks the live read)
 ISSUE_FIELDS_Q = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
  issueFields(first:50){nodes{... on IssueFieldCommon{id name} ... on IssueFieldSingleSelect{options{id name}}}}}}"""
 
