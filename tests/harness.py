@@ -27,6 +27,7 @@ from urllib.parse import unquote
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "issue-triage.py")
 CONTRACT = os.path.join(ROOT, "skills", "roadmap-issue-flow", "scripts", "flow_contract.py")
+MIGRATION = os.path.join(ROOT, "tools", "migrate-status-model.py")
 
 # every path constant of the script; a new one must be added here (a test scans for forgotten ones)
 PATHS = ("HOME", "CONFIG", "MIRRORS", "CONTEXT", "LEDGER", "STATE", "LOG", "MODEL_STATS")
@@ -85,6 +86,26 @@ def _refuse(cmd, **kwargs):
 
 # both process sites of the script, run() for gh and git and ask_model() for claude, go through this
 t.subprocess = types.SimpleNamespace(run=_refuse, TimeoutExpired=subprocess.TimeoutExpired)
+
+
+_migration = []
+# queries of other tools that FakeGitHub answers: query text -> (name for the call log, FakeGitHub method)
+EXTRA_QUERIES = {}
+
+
+def load_migration():
+    """The migration tool (tools/migrate-status-model.py) bound to this harness's triage script and contract, never a
+    copy with live paths, and with its report directory redirected; loaded once."""
+    if not _migration:
+        spec = importlib.util.spec_from_file_location("migrate_status_model", MIGRATION)
+        assert spec and spec.loader
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        m.bind(t, fc)
+        m.DIR = redirect(m.DIR)
+        EXTRA_QUERIES.update({m.OPTIONS_Q: ("OPTIONS_Q", "_options_q"), m.ITEMS_Q: ("ITEMS_Q", "_board_items")})
+        _migration.append(m)
+    return _migration[0]
 
 
 def reset():
@@ -198,13 +219,19 @@ class FakeGitHub:
 
     # building the state
 
-    def add_project(self, owner, number, repos):
+    def add_project(self, owner, number, repos, options=None):
+        """A project of repos; options replaces the option names of single-select fields (an old-shape board:
+        {"Status": (...), "Next step": (...)}). Every option has the color GRAY and an empty description unless a
+        test sets p["attrs"][option id]."""
         products = sorted({c["product"] for c in repos.values() if c.get("product")} | {"Other"})
-        options = {"Status": STATUS, "Next step": NEXT_STEPS, "Priority": PRIORITIES, "Product": products}
+        options = {"Status": STATUS, "Next step": NEXT_STEPS, "Priority": PRIORITIES, "Product": products,
+                   **(options or {})}
         names = ("Status", "Estimate", "Next step", "Priority", "Product", "Title")
         p = dict(owner=owner, number=number, repos=repos, id=f"PVT-{owner}-{number}",
                  fields={n: f"F-{number}-{n}" for n in names},
                  options={f: {o: f"O-{number}-{f}-{o}" for o in opts} for f, opts in options.items()})
+        p["attrs"] = {oid: {"color": "GRAY", "description": ""} for opts in p["options"].values()
+                      for oid in opts.values()}
         self.projects.append(p)
         for repo in repos:
             self.add_repo(owner, repo)
@@ -433,6 +460,8 @@ class FakeGitHub:
         names = {t.LIST_Q: "LIST_Q", t.ISSUE_Q_FULL: "ISSUE_Q_FULL", t.ISSUE_Q_LEAN: "ISSUE_Q_LEAN",
                  t.BRIEF_Q: "BRIEF_Q", t.DISCOVER_Q: "DISCOVER_Q", t.TYPES_Q: "TYPES_Q",
                  t.ISSUE_FIELDS_Q: "ISSUE_FIELDS_Q"}
+        for text, (name, method) in EXTRA_QUERIES.items():
+            queries[text], names[text] = getattr(self, method), name
         if query in queries:
             handler, kind = queries[query], f"graphql:{names[query]}"
         else:
@@ -553,6 +582,92 @@ class FakeGitHub:
                 node["options"] = [{"id": oid, "name": o} for o, oid in p["options"][name].items()]
             nodes.append(node)
         return {"repositoryOwner": {"projectV2": {"id": p["id"], "fields": {"nodes": nodes}}}}
+
+    def _board(self, v):
+        p = next((p for p in self.projects if (p["owner"], p["number"]) == (v["owner"], v["n"])), None)
+        if not p:
+            self._not_found(f"a ProjectV2 with the number {v['n']}. (repositoryOwner.projectV2)")
+        return p
+
+    def _options_q(self, v):
+        """The migration tool's read of a board: its fields, and every option with all its attributes."""
+        p = self._board(v)
+        nodes = []
+        for name, fid in p["fields"].items():
+            node = {"id": fid, "name": name}
+            if name in p["options"]:
+                node["options"] = [{"id": oid, "name": o, **p["attrs"][oid]} for o, oid in p["options"][name].items()]
+            nodes.append(node)
+        return {"repositoryOwner": {"projectV2": {"id": p["id"], "fields": {"nodes": nodes}}}}
+
+    def _board_items(self, v):
+        """The migration tool's read of a board's items: the issue behind each, its Status and Next step (name and
+        option id), in pages of 100."""
+        p = self._board(v)
+
+        def value(item, field):
+            name = item["fields"].get(field)
+            return {"name": name, "optionId": p["options"][field][name]} if name is not None else None
+        items = [i for i in sorted(self.issues.values(), key=lambda i: (i["repo"], i["number"])) if p["id"] in i["items"]]
+        start = int(v.get("after", 0))
+        nodes = [{"id": i["items"][p["id"]]["id"],
+                  "content": {"__typename": "Issue", "id": i["id"], "number": i["number"], "state": i["state"],
+                              "repository": {"name": i["repo"], "owner": {"login": self.owners[i["repo"]]}},
+                              "subIssues": {"totalCount": len(i["subs"])}, "issueFieldValues": self._field_values(i)},
+                  "status": value(i["items"][p["id"]], "Status"), "next": value(i["items"][p["id"]], "Next step")}
+                 for i in items[start:start + 100]]
+        page = {"pageInfo": {"hasNextPage": start + 100 < len(items), "endCursor": str(start + 100)}, "nodes": nodes}
+        return {"repositoryOwner": {"projectV2": {"items": page}}}
+
+    OPTION_INPUT_RE = re.compile(r'\{(?:id:("(?:[^"\\]|\\.)*"),)?name:("(?:[^"\\]|\\.)*"),color:([A-Z]+),'
+                                 r'description:("(?:[^"\\]|\\.)*")\}')
+
+    def _m_updateProjectV2Field(self, v, cmd):
+        """GitHub's option-list update as SKILL.md (Automation pitfalls) describes it: the list given replaces the
+        field's options in its order; an option given with its id keeps it (and its items keep their value, under the
+        new name), one without an id is created with a new id, and an option left out is deleted, so its items lose
+        the value."""
+        query = next(a[len("query="):] for a in cmd if a.startswith("query="))
+        m = re.fullmatch(r"mutation\(\$field:ID!\)\{updateProjectV2Field\(input:\{fieldId:\$field,"
+                         r"singleSelectOptions:\[(.*)\]\}\)\{projectV2Field\{\.\.\. on ProjectV2SingleSelectField\{"
+                         r"options\{id name color description\}\}\}\}\}", query, re.S)
+        if not m or set(v) != {"field"}:
+            raise UnknownCall(f"not an option-list update: {query[:120]!r}")
+        p = next((p for p in self.projects if v["field"] in p["fields"].values()), None)
+        if not p:
+            raise UnknownCall(f"unknown field id {v['field']}")
+        field = self._field_name(p, v["field"])
+        if field not in p["options"]:
+            raise UnknownCall(f"{field} is not a single-select field")
+        given = self.OPTION_INPUT_RE.findall(m[1])
+        if not given or self.OPTION_INPUT_RE.sub("X", m[1]) != ",".join(["X"] * len(given)):
+            raise UnknownCall(f"unreadable option list {m[1][:120]!r}")
+        old = p["options"][field]
+        old_names = {oid: name for name, oid in old.items()}
+        new = {}
+        for i, (oid, name, color, description) in enumerate(given):
+            oid, name, description = json.loads(oid) if oid else None, json.loads(name), json.loads(description)
+            if oid is not None and oid not in old_names:
+                raise self._failure(cmd, f"GraphQL: option {oid} does not exist")
+            if name in new:
+                raise self._failure(cmd, f"GraphQL: duplicate option name {name}")
+            oid = oid or f"O-{p['number']}-{field}-{name}-{self._tick()}"
+            new[name] = oid
+            p["attrs"][oid] = {"color": color, "description": description}
+        kept = {oid: name for name, oid in new.items()}
+        for issue in self.issues.values():
+            item = issue["items"].get(p["id"])
+            if item and field in item["fields"]:
+                oid = old.get(item["fields"][field])
+                if oid in kept:
+                    item["fields"][field] = kept[oid]
+                else:
+                    item["fields"].pop(field)
+                    item.get("stamps", {}).pop(field, None)
+        p["options"][field] = new
+        self.writes.append(("options", field, tuple(new)))
+        return {"updateProjectV2Field": {"projectV2Field": {"options": [
+            {"id": oid, "name": name, **p["attrs"][oid]} for name, oid in new.items()]}}}
 
     def _types(self, v):
         self._repo_issues(v["owner"], v["repo"])
