@@ -132,10 +132,9 @@ class Transition(RoundTest):
                           fields={"Status": "Backlog", "Product": "P", "Estimate": 30, "Next step": "Decide",
                                   "Priority": "P3 later"})
         summary = dict(key="a#1", open=True, subs_total=0, next_step="Decide", estimate=30, reopened=False)
-        self.assertIsNone(t.wanted_mode(summary, {"relations_checked": {"a#1": "x"}}))
+        self.assertIsNone(t.wanted_mode(summary, {"relations_checked": {}}))       # no relations run either
         with open(t.STATE, "w") as f:
-            json.dump({"relations_checked": {"a#1": "2026-12-01T00:00:00+00:00"}, "search_version": t.SEARCH_VERSION},
-                      f)
+            json.dump({"search_version": t.SEARCH_VERSION}, f)
         r = harness.run_round(self.gh, self.model)
         self.assertEqual(r.code, 0)
         self.assertEqual([w for w in r.writes if len(w) > 1 and w[1] == "a#1"], [])

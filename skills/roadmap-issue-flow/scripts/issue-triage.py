@@ -554,6 +554,8 @@ def wanted_mode(s, state):
         return "full" if s["reopened"] else None      # Done on an open issue without a reopen: owner's call
     if not s["estimate"] or not s["next_step"]:
         return "full"
+    if s["next_step"] not in REQUIRED_FIELDS["Next step"]:
+        return None         # an old option (Decide, between the migration's rename and move): no model call, no write
     # Triage is the script's own Next step (only scripts set it); without the flag and with no park of triage's own
     # waiting, the owner has answered (or a step returned the issue), so the full re-triage sets a real Next step
     if s["next_step"] == RETRIAGE and not s.get("flag") and not any(
