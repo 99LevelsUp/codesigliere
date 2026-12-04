@@ -520,7 +520,9 @@ class FakeGitHub:
                 for k in related]},
             "comments": {"totalCount": len(i["comments"]), "nodes": [
                 {"author": {"login": c["author"]}, "authorAssociation": c["association"], "createdAt": c["created"],
-                 "updatedAt": c["updated"], "body": c["body"]} for c in comments]},
+                 "updatedAt": c["updated"], "lastEditedAt": c["updated"] if c["updated"] != c["created"] else None,
+                 "url": f"https://github.com/{self.owners[i['repo']]}/{i['repo']}/issues/{i['number']}"
+                        f"#issuecomment-{c['id']}", "body": c["body"]} for c in comments]},
             "projectItems": self._project_items(i)}}}
 
     def _brief(self, v):

@@ -334,7 +334,7 @@ class Labels(unittest.TestCase):
         issue = {"repo": "a", "key": "a#1", "number": 1, "labels": [], "status": "Backlog", "item": "I",
                  "product": "x", "type": "Feature", "related": set(), "related_complete": True, "trusted": False,
                  "author_trusted": False, "estimate": None, "priority": None, "title": "t", "author": "x",
-                 "body": "", "comments": [], "flag": False}
+                 "body": "", "comments": [], "flag": False, "parent": None, "next_step": None}
         t.proj("a").priorities = dict(zip(t.PRIORITIES, PRIORITY))      # as discovery reads the board
         with mock.patch.object(t, "repo_labels", lambda repo: {"good first issue", "security"}), \
                 mock.patch.object(t, "find_comment", lambda issue, mark: None):

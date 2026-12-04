@@ -37,6 +37,8 @@ class RoundTest(unittest.TestCase):
 
 class FullRound(RoundTest):
     def test_write_order_of_full_mode(self):
+        """A Reject parks (KTD4): the pending park is saved before the record, which carries the question; the flag
+        comes right before Next step, which stays last; the Status stays in its phase."""
         self.new_issue_that_triage_rejects()
         r = harness.run_round(self.gh, self.model)
         self.assertEqual(r.code, 0)
@@ -49,18 +51,21 @@ class FullRound(RoundTest):
             ("labels+", "a#1", ("documentation",)),
             ("state",),                                         # the picks' reasons, before the first link (#12)
             ("link", "a#1", "a#2"),
+            ("state",),                                         # the pending park, before its record
             ("comment+", "a#1", "estimates"),                   # estimate history before the comment (#9)
             ("comment+", "a#1", "triage"),
             ("ledger", "a#1", "triage"),
             ("field", "a#1", "Estimate", 60),
+            ("flag", "a#1", True),                              # the question waits for the owner
             ("field", "a#1", "Next step", "Reject"),            # last: marks the issue as triaged
             ("state",),                                         # after the batch
             ("state",),                                         # finish
         ])
 
     def test_write_order_with_a_priority(self):
-        """A new idea by an outside author takes the Priority path too: its Status stays Backlog, and its Priority
-        comes between Estimate and Next step, capped at P2 while it waits for the owner."""
+        """A new idea by an outside author takes the Priority path too and parks for the owner's approval (69-R6): its
+        Status stays Backlog, its Priority comes between Estimate and the flag, capped at P2 while it waits, and its
+        Next step is Triage."""
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", author="stranger",
                           association="NONE")
         self.gh.search["a"] = [2]
@@ -77,12 +82,14 @@ class FullRound(RoundTest):
             ("labels+", "a#1", ("documentation",)),
             ("state",),
             ("link", "a#1", "a#2"),
+            ("state",),
             ("comment+", "a#1", "estimates"),
             ("comment+", "a#1", "triage"),
             ("ledger", "a#1", "triage"),
             ("field", "a#1", "Estimate", 60),
             ("field", "a#1", "Priority", "P2 next"),            # the model's P1, capped
-            ("field", "a#1", "Next step", "Brainstorm"),        # still last
+            ("flag", "a#1", True),
+            ("field", "a#1", "Next step", "Triage"),            # still last
             ("state",),
             ("state",),
         ])

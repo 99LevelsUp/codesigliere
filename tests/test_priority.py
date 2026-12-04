@@ -417,7 +417,8 @@ class FullTriagePriority(RoundTest):
         self.assertIn("capped at P2 next", self.record())
 
     def test_an_outside_bug_in_backlog_is_capped_unless_the_owner_wrote_in_its_thread(self):
-        """An outside Bug is no outside idea, so it stays in Backlog; its own text cannot raise it (46-R8, S4)."""
+        """An outside Bug waits for the owner's approval like any outside idea (6th 1B), so it stays in Backlog; its own
+        text cannot raise it (46-R8, S4)."""
         for words, want in (([], "P2 next"),
                             ([harness.comment("<!-- roadmap-issue-flow:relayed -->\nurgent")], "P2 next"),
                             ([harness.comment("Duplicate of #3")], "P2 next"),
@@ -600,7 +601,7 @@ class DetectionRound(RoundTest):
         for query in (t.ISSUE_Q_FULL, t.ISSUE_Q_LEAN):
             self.assertRegex(query, r"closedAt updatedAt ")
             self.assertIn("comments(last:100){totalCount nodes{author{login} authorAssociation createdAt updatedAt "
-                          "body}}", query)
+                          "lastEditedAt url body}}", query)          # url, lastEditedAt: the questions (bundle #70)
 
     def test_first_sight_is_a_baseline(self):
         self.gh.commit_strategy("a")

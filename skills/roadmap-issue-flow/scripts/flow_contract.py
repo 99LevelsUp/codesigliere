@@ -301,6 +301,11 @@ def decision_stamp(body, comment):
     return Stamp(_time(comment.get("lastEditedAt") or comment["createdAt"]), fingerprint)
 
 
+# the letters of the script-built questions' answers, for triage's guards and the questioner's closing
+REJECT_CLOSE, REJECT_DECLINE = "a", "b"
+OUTSIDE_APPROVE, OUTSIDE_CLOSE = "a", "b"
+
+
 def _question(kind, title, recommended, reason, other):
     return [{"number": 1, "title": title, "settles": "none", "kind": kind,
              "options": [{"letter": "a", "title": recommended, "reason": reason},
@@ -495,6 +500,27 @@ def approval_holds(record_body, title, body):
     if not found:
         return None
     return not found[-1][4] and found[-1][3] == text_digest(title, body)
+
+
+# the owner's decline of triage's Reject (KTD8, N16A): triage proposes no Reject while a kept decline has the digest of
+# the current title and body; triage and the questioner write the same line
+DECLINE_RE = re.compile(r"- Reject declined on (\d\d\.\d\d\.\d{4}) \(([^()\s]+)\); not proposed again until the title "
+                        r"or body changes \(digest ([0-9a-f]{%d})\)" % TEXT_DIGEST_HEX)
+
+
+def decline_line(date, link, digest):
+    """The kept line of a declined Reject: date dd.mm.yyyy, link to the answer, digest from text_digest."""
+    line = (f"- Reject declined on {date} ({link}); not proposed again until the title or body changes "
+            f"(digest {digest})")
+    if not (DECLINE_RE.fullmatch(line) and DATE_RE.fullmatch(date)):
+        raise ValueError("not a decline line")
+    return line
+
+
+def decline_holds(record_body, title, body):
+    """Whether a kept decline in a triage record has the digest of this title and body (False without a record)."""
+    digest = text_digest(title, body)
+    return any(m and m[3] == digest for m in map(DECLINE_RE.fullmatch, kept_lines(record_body)))
 
 
 def take_check(item, record_body, title, body):

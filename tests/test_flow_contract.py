@@ -525,6 +525,51 @@ class TakeCheck(unittest.TestCase):
                 self.assertFalse(fc.is_waiting(item))
 
 
+class KeptDecline(unittest.TestCase):
+    """KTD8 and N16A: a declined Reject is kept as a line with the title-and-body digest; triage proposes no Reject
+    while a kept decline has the current digest. The questioner writes the same line (66-R8)."""
+    TITLE, BODY = "Parser drops comments", "The parser drops comments."
+
+    def decline(self, title=TITLE, body=BODY):
+        return fc.decline_line("04.12.2026", LINK, fc.text_digest(title, body))
+
+    def test_the_line_reads_as_ktd8_says(self):
+        self.assertEqual(self.decline(), f"- Reject declined on 04.12.2026 ({LINK}); not proposed again until the "
+                                         f"title or body changes (digest {fc.text_digest(self.TITLE, self.BODY)})")
+        for date, digest in (("4.12.2026", fc.text_digest(self.TITLE, self.BODY)), ("04.12.2026", "xyz")):
+            with self.subTest(date=date, digest=digest), self.assertRaises(ValueError):
+                fc.decline_line(date, LINK, digest)
+
+    def test_a_decline_holds_while_the_title_and_body_are_unchanged(self):
+        kept = kept_record(self.decline())
+        self.assertTrue(fc.decline_holds(kept, self.TITLE, self.BODY))
+        self.assertFalse(fc.decline_holds(kept, self.TITLE, self.BODY + " Also in strings."))
+        self.assertFalse(fc.decline_holds(kept, self.TITLE + "!", self.BODY))
+        older = kept_record(self.decline(body="Old text."), self.decline())
+        self.assertTrue(fc.decline_holds(older, self.TITLE, self.BODY))           # any kept decline of this text
+        self.assertFalse(fc.decline_holds(None, self.TITLE, self.BODY))
+        self.assertFalse(fc.decline_holds(kept_record(TakeCheck().approval(self.TITLE, self.BODY)),
+                                          self.TITLE, self.BODY))
+
+    def test_a_decline_counts_only_in_the_kept_section(self):
+        line = self.decline()
+        for body in (f"{TRIAGE}\n\n### Related issues\n\n{line}", f"{TRIAGE}\n\n| Next step | **Brainstorm** | {line} |",
+                     f"{TRIAGE}\n\n### Owner decisions kept\n\nModel text: {line[2:]}"):
+            with self.subTest(body=body):
+                self.assertFalse(fc.decline_holds(body, self.TITLE, self.BODY))
+
+    def test_the_letters_of_the_script_built_questions(self):
+        """⭐ goes on close for a Reject and on approve for an outside idea (7A); the letters say which answer is
+        which, for triage's guards and the questioner's closing."""
+        reject, idea = fc.reject_block()[0], fc.outside_idea_block()[0]
+        self.assertEqual(fc.recommended_letter(reject), fc.REJECT_CLOSE)
+        self.assertIn("decline", next(o["title"] for o in reject["options"] if o["letter"] == fc.REJECT_DECLINE))
+        self.assertEqual(fc.recommended_letter(idea), fc.OUTSIDE_APPROVE)
+        self.assertIn("Close", next(o["title"] for o in idea["options"] if o["letter"] == fc.OUTSIDE_CLOSE))
+        self.assertEqual({fc.REJECT_CLOSE, fc.REJECT_DECLINE}, {o["letter"] for o in reject["options"]})
+        self.assertEqual({fc.OUTSIDE_APPROVE, fc.OUTSIDE_CLOSE}, {o["letter"] for o in idea["options"]})
+
+
 class FakeGql:
     def __init__(self, answer):
         self.answer, self.calls = answer, []

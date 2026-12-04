@@ -1240,7 +1240,7 @@ class Marking(DuplicateTest):
         at = mine.index(("comment+", "a#10", "triage"))
         self.assertEqual(mine[at:], [("comment+", "a#10", "triage"), ("comment+", "a#10", "marking"),
                                      ("ledger", "a#10", "triage"), ("field", "a#10", "Estimate", 60),
-                                     ("field", "a#10", "Next step", "Reject")])
+                                     ("flag", "a#10", True), ("field", "a#10", "Next step", "Reject")])
         self.assertIn("marked as a duplicate of " + t.ref("a#3"), self.chat(r))
         self.assertIn("marked as a duplicate of " + t.ref("a#3"), r.ledger[-1]["changes"])
         self.assertNotIn("Duplicate of #3", self.gh.comment("a#10", t.TRIAGE_MARK))   # never in the record
