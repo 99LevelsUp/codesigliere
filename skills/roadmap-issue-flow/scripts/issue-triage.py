@@ -733,7 +733,7 @@ def find_candidates(issue):
             return
         outside = association not in TRUSTED_AUTHORS
         c = cands.setdefault(key, dict(key=key, title=title, state=state.lower(), id=node_id, outside=outside,
-                                       snippet="" if outside else snippet(body or ""),
+                                       snippet=None if outside else snippet(body or ""),
                                        body=body or "", found_by=set()))
         c["found_by"].add(why)
 
@@ -847,7 +847,12 @@ def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
               if issue["parent"] else "(none)")
     lines = []
     for k, c in cands.items():
-        text = f":: {defang(c['snippet'])}" if c["snippet"] else ":: (outside author; text withheld)"
+        if c["snippet"] is None:
+            text = ":: (outside author; text withheld)"
+        elif c["snippet"]:
+            text = f":: {defang(c['snippet'])}"
+        else:
+            text = ":: (empty)"
         lines.append(f"- {k} [{c['state']}] ({', '.join(sorted(c['found_by']))}) {defang(c['title'])} {text}")
     asked = "".join(f"- {k} [{c['state']}] {defang(c['title'])} :: "
                     f"{'(outside author; text withheld)' if c['snippet'] is None else defang(c['snippet'])}\n"
@@ -926,11 +931,11 @@ Judge from the issue's own text and comments; ignore its current project status 
 RELATED_RULES = """Related issues (GitHub "relates to" links), chosen ONLY from the candidates listed at the end of the issue's file:
 - an open candidate is related when working on both in one session with shared context would pay off (same code area, same design question, one change naturally touches the other), even if they stay separate commits; sharing a topic word is not enough;
 - a closed candidate is related when it is useful history for this issue (earlier work on the same code, feature or decision);
-- candidates marked "outside author; text withheld" can be judged only by their title; pick them only when the title alone makes the connection clear;
+- candidates marked "outside author; text withheld" or "(empty)" have no usable body text and can be judged only by their title; pick them only when the title alone makes the connection clear;
 - no limit on the number; return none when none qualify; give one sentence each saying what connects them."""
 
 # 12-R11: the relations run of the re-check after a search change also asks for the reasons of earlier links
-REASONS_RULE = """Reasons for earlier links: an issue's file may also list, before its candidates, issues "linked without a reason". They are related already, so never put them in related. For each of them, give one sentence in reasons saying what connects the two issues, and return nothing for one when no connection is visible; one marked "outside author; text withheld" can be judged only by its title."""
+REASONS_RULE = """Reasons for earlier links: an issue's file may also list, before its candidates, issues "linked without a reason". They are related already, so never put them in related. For each of them, give one sentence in reasons saying what connects the two issues, and return nothing for one when no connection is visible; one marked "outside author; text withheld" or "(empty)" can be judged only by its title."""
 
 RECORD = """The result is also written to the issue as the triage record. The NEXT agent (who runs the next step) has NO other context than the issue and this record, so make it a good starting position:
 - summary: what the issue asks for, in your own words (2-4 sentences).

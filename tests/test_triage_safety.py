@@ -258,13 +258,21 @@ class Withholding(SafetyTest):
                 with mock.patch.object(t, "gh", lambda *a, answer=self.search_answer(association), **k: answer):
                     cands, complete = t.find_candidates(issue)
                 self.assertTrue(complete)
-                self.assertEqual((cands["a#2"]["outside"], cands["a#2"]["snippet"]), (True, ""))
+                self.assertEqual((cands["a#2"]["outside"], cands["a#2"]["snippet"]), (True, None))
                 self.assertFalse(cands["a#3"]["outside"])
                 self.assertEqual(cands["a#3"]["snippet"], ("word " * 60)[:300])
                 text = self.context_file(issue, cands)
                 self.assertNotIn("INJECTED", text)
                 self.assertIn("- a#2 [open] (search) outside idea :: (outside author; text withheld)", text)
                 self.assertIn("- a#3 [open] (search) owner idea :: word word", text)
+
+    def test_empty_trusted_candidate_body_is_labelled_empty(self):
+        issue = issue_for_context(key="a#1", number=1, title="search words", author_trusted=True)
+        cands = {"a#3": dict(key="a#3", title="empty owner issue", state="open", found_by={"search"},
+                            snippet="")}
+        text = self.context_file(issue, cands)
+        self.assertIn("- a#3 [open] (search) empty owner issue :: (empty)", text)
+        self.assertNotIn("empty owner issue :: (outside author; text withheld)", text)
 
 
 class Quarantine(unittest.TestCase):
