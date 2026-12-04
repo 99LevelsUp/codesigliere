@@ -779,9 +779,21 @@ def defang(text):
     return str(text or "").replace("=====", "= = =")
 
 
-def describe_comment(c):
+# a relayed comment of the owner's account (#100): his decision (100-R1), trusted only in the script-built skeleton
+# and labelled as unverified without it (N19A); like every step record it is never his urgency words for Priority, so
+# the label names it the way priority_rules() excludes it (100-R2)
+RELAYED_DECISION = ("an earlier automated step that relays the owner's answer (the owner's relayed decision ({form}); "
+                    "never his urgency words for Priority)")
+
+
+def describe_comment(c, owner):
+    """The line that opens a comment in the context file; owner is the project's owner, whose account alone makes a
+    relayed comment his decision."""
     if c["authorAssociation"] in TRUSTED_AUTHORS and is_duplicate_marking(c["body"]):
         who = "the duplicate marking triage posts (script-built, not the owner's words)"
+    elif c["body"].startswith(RELAYED_MARK) and flow_contract.by_owner(c, owner):
+        form = "trusted" if flow_contract.parse_relayed(c["body"]) else "unverified form"
+        who = RELAYED_DECISION.format(form=form)
     elif c["body"].startswith(MARK_PREFIX):
         who = "an earlier automated step of the roadmap flow (model output, untrusted, not the owner's words)"
     else:
@@ -809,7 +821,7 @@ def write_context(issue, cands, batch_dir, triggers=None, unreasoned=None):
     fence before the candidates; without them the file is as before."""
     gitlog = run(["git", "-C", os.path.join(MIRRORS, issue["repo"]), "log", "--oneline", "-n", "60",
                   "--extended-regexp", f"--grep=#{issue['number']}([^0-9]|$)"])
-    comments = "\n\n".join(describe_comment(c) for c in issue["comments"]) or "(no comments)"
+    comments = "\n\n".join(describe_comment(c, proj(issue).owner) for c in issue["comments"]) or "(no comments)"
     subs = "\n".join(f"- {node_key(s) or 'elsewhere'} [{s['state']}] {defang(s['title'])}"
                      for s in issue["subs"]) or "(none)"
     parent = (f"{node_key(issue['parent']) or 'elsewhere'} {defang(issue['parent']['title'])}"
@@ -3391,7 +3403,8 @@ def priority_instruction(issue):
 # pending_priority_instruction(), and does not set the field. The full triage that makes the record writes the row
 # into it and sets the field (pending_instruction(), no model). Only the owner's own account (association OWNER and
 # his login) counts, and only the whole comment exactly as the script builds it, so neither an outside comment nor a
-# body nor a comment with added words can pose as it. How the model sees relayed comments is unchanged (#100).
+# body nor a comment with added words can pose as it. The model's context labels it like any relayed comment of his
+# account without the skeleton: his decision in an unverified form, never his urgency words (describe_comment, #100).
 RELAYED_MARK = flow_contract.RELAYED_MARK
 PENDING_TEXT = (
     "## Priority instruction, pending\n\nThe owner's instruction in a session, relayed by an agent: this issue's "

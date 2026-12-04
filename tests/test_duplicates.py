@@ -1492,7 +1492,7 @@ class Marking(DuplicateTest):
     def test_the_bare_marking_is_labelled_as_triage_s_in_the_model_s_context(self):
         def described(body, author="o", association="OWNER"):
             return t.describe_comment(dict(body=body, author={"login": author}, authorAssociation=association,
-                                           createdAt="2026-12-02T10:00:00Z"))
+                                           createdAt="2026-12-02T10:00:00Z"), "o")
 
         for body in ("Duplicate of #3", t.MARK_PREFIX + "duplicate -->\nDuplicate of #3"):
             with self.subTest(body=body):
