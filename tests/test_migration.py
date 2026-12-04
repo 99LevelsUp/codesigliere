@@ -492,6 +492,41 @@ class Diff(MigrationTest):
         self.assertIn("| a#5 | Next step | Debug | Ideate | not by the migration |", out)
         self.assertIn("| a#11 | Status | In progress | none | lost |", out)
 
+    def flag_events(self):
+        return {x["key"]: x["flag_event"] for x in map(json.loads, open(os.path.join(m.DIR, m.MOVES))) if
+                "flag_event" in x}
+
+    def test_move_waits_for_its_flag_event_in_a_lagging_timeline(self):
+        """ev3-cockpit#51 (04.12.2026): GitHub recorded the flag's timeline event a moment after the mutation, the
+        move read the timeline at once and logged no event, and diff then called the move's own flag "changed after
+        the move". The move now reads until the new event shows up."""
+        self.board()
+        self.gh.timeline_lag = 2
+        self.migrate()
+        events = self.flag_events()
+        self.assertEqual(events["a#2"], self.gh.issue("a#2")["timeline"][-1]["id"])
+        self.assertTrue(all(events.values()), events)
+        self.assertIn("| a#2 | flag | False | True | move |", self.ok("diff"))
+
+    def test_a_move_logged_without_its_flag_event_counts_while_that_set_is_the_flag_s_only_change(self):
+        """A log written before the fix holds flag_event null: the flag is still the move's when the timeline holds one
+        flag change, a set (the move's); any later change makes it someone else's."""
+        self.board()
+        self.migrate()
+        path = os.path.join(m.DIR, m.MOVES)
+        lines = [json.loads(x) for x in open(path)]
+        with open(path, "w") as f:
+            for x in lines:
+                f.write(json.dumps(dict(x, flag_event=None) if "flag_event" in x else x) + "\n")
+        self.assertIn("| a#2 | flag | False | True | move |", self.ok("diff"))
+        self.gh.flag_by_hand("a#2", False)
+        self.gh.flag_by_hand("a#2", True)
+        self.assertIn("| a#2 | flag | False | True | changed after the move |", self.ok("diff"))
+        out = self.ok("restore", "--apply")
+        self.assertIs(self.flag(2), True)                    # the owner's flag now: listed, not cleared
+        self.assertIs(self.flag(9), False)                   # a move's flag with no later change is put back
+        self.assertNotIn("a#9: flag cleared or set again", out)
+
 
 class Restore(MigrationTest):
     def snapshot_state(self):

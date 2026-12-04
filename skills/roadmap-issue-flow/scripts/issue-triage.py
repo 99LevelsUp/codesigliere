@@ -52,7 +52,8 @@ until the title or body changes, and an outside idea reaches no step without an 
 title and body. Each round, before the selection and without the model, the parks the owner answered on GitHub are
 settled (a relayed answer, his own comment, or the flag cleared by hand on a complete park): the record gets the kept
 line and its Next step row first, then the flag is cleared (or set again for the next question), then Next step,
-mostly Triage, which only scripts set and which runs one full re-triage.
+mostly Triage, which is never the model's choice (the scripts set it, and a step whose take check finds a stale
+approval) and which runs one full re-triage.
 
 The model is Claude Haiku under `claude --restricted` (read-only file tools, no shell, no network
 tools). Issue text is untrusted (public repos): the script does all writes, validates every value,
@@ -99,7 +100,8 @@ BACKLOG, ANALYZED, PLANNED, DONE = "Backlog", "Analyzed", "Planned", "Done"
 # an umbrella shows the least advanced phase of its sub-issues; a Status the script does not know ranks as Backlog
 UMBRELLA_RANK = {BACKLOG: 1, ANALYZED: 2, PLANNED: 3, DONE: 4}
 RANK_STATUS = {1: BACKLOG, 2: ANALYZED, 3: PLANNED, 4: DONE}
-# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is set only by scripts
+# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is never the model's: the
+# scripts set it, and so does a step whose take check finds a stale approval
 OPEN_STEPS = ("Ideate", "Brainstorm", "Debug", "Reject")
 RETRIAGE = "Triage"
 ISSUE_TYPES = ("Bug", "Feature", "Task")
@@ -556,7 +558,7 @@ def wanted_mode(s, state):
         return "full"
     if s["next_step"] not in REQUIRED_FIELDS["Next step"]:
         return None         # an old option (Decide, between the migration's rename and move): no model call, no write
-    # Triage is the script's own Next step (only scripts set it); without the flag and with no park of triage's own
+    # Triage is never the model's Next step (scripts, or a step's take check); without the flag and with no park of its own
     # waiting, the owner has answered (or a step returned the issue), so the full re-triage sets a real Next step
     if s["next_step"] == RETRIAGE and not s.get("flag") and not any(
             s["key"] in state.get(k, {}) for k in ("park_pending", "parks_unflagged")):
@@ -2525,6 +2527,9 @@ REASON_NOT_APPROVED = ("the owner did not approve the idea from an outside autho
 REASON_NOT_APPROVED_AGAIN = ("the owner did not approve the idea again while his decline of the Reject holds; it waits "
                              "for him to close it by hand")
 REASON_ASK_AGAIN = "the title or body changed after the owner's answer; the idea waits for his approval again"
+# an outside author's edits ask the outside-idea question again at most once a day per issue (owner's answer 5A of
+# 04.12.2026, #70): within that time the issue is held (asks_held) out of every step and of the re-triage
+ASK_AGAIN_AFTER_S = 24 * 3600
 
 Park = namedtuple("Park", "record body kind settled kept not_set asked complete")
 # a settlement: kept lines, Next step and its row's reason (None keeps the row's), the question (None keeps the
@@ -2535,6 +2540,25 @@ Outcome = namedtuple("Outcome", "kept step reason question row note flag what")
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def ask_held(run, key):
+    """Whether the outside-idea question of key was asked less than ASK_AGAIN_AFTER_S ago, so a change of the title or
+    body asks it again only later: the issue is then held (asks_held) and left out of this round's selection and change
+    detection, so observe_parks looks at it again every round."""
+    last = run.state["outside_asked"].get(key)
+    if last and (utc_now() - iso_time(last)).total_seconds() < ASK_AGAIN_AFTER_S:
+        run.state["asks_held"][key] = last
+        run.unsettled.add(key)
+        return True
+    run.state["asks_held"].pop(key, None)
+    return False
+
+
+def asked_outside(run, key):
+    """Remembers when the outside-idea question of key was asked afresh (a new decision stamp)."""
+    run.state["outside_asked"][key] = utc_now().strftime(flow_contract.TIME_FORMAT)
+    run.state["asks_held"].pop(key, None)
 
 
 def owner_record(issue):
@@ -2686,6 +2710,8 @@ def settle(issue, view, run):
         last = [m for m in map(flow_contract.APPROVAL_RE.fullmatch, view.kept) if m][-1:]
         if (view.body and last and not last[0][4] and last[0][3] != digest and issue["flag"] is not True
                 and issue["key"] not in run.state["park_pending"]):
+            if ask_held(run, issue["key"]):
+                return None
             return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
                            row=park_flag_row(issue), note=True, flag=True,
                            what="the title or body changed since the owner approved the idea: asked again")
@@ -2718,6 +2744,8 @@ def settle(issue, view, run):
     if approved:
         return Outcome(kept=kept, step=RETRIAGE, reason=REASON_APPROVED, question=None, row=None, note=None,
                        flag=False, what="the owner approved the idea")
+    if ask_held(run, issue["key"]):
+        return None
     return Outcome(kept=kept, step=RETRIAGE, reason=REASON_ASK_AGAIN, question="outside-idea",
                    row=park_flag_row(issue), note=True, flag=True,
                    what="the owner approved an earlier title or body: asked again")
@@ -2792,6 +2820,8 @@ def write_settlement(issue, view, o, run):
         if issue["next_step"] != o.step:
             set_field(issue, "Next step", option=o.step)
         run.state["park_pending"].pop(key)
+        if o.question == "outside-idea":
+            asked_outside(run, key)
         if kind and o.flag and not ids:
             run.state["parks_unflagged"][key] = kind
         else:
@@ -2808,14 +2838,21 @@ def observe_parks(run):
     """Each round, before the selection, the questions triage asked are settled from GitHub evidence only, without the
     model: the issues whose stamp or flag moved since the round that remembered them, and those not remembered yet in
     Next step Reject or Triage. A park still pending, or a failed read or write, waits for the next round: the issue is
-    then left out of this round's selection and change detection."""
+    then left out of this round's selection and change detection. A question answered "close as not planned" is
+    remembered in awaiting_close for report_awaiting_close (a state without that entry looks at every flagged issue in
+    Next step Reject or Triage once)."""
     known = run.state["priority"]["issues"]
+    scan = run.state["awaiting_close"] is None
+    awaiting = run.state["awaiting_close"] = run.state["awaiting_close"] or {}
+    held = run.state["asks_held"]
     for key, s in list(run.index.items()):
         entry = known.get(key, {})
         if not (s["open"] and not s["subs_total"] and s["repo"] in REPO_PROJECT):
+            held.pop(key, None)
             continue
-        if ("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"]) or (
-                "print" not in entry and s["next_step"] not in ("Reject", RETRIAGE)):
+        rescan = scan and s["flag"] and s["next_step"] in ("Reject", RETRIAGE)
+        if not rescan and (("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"])
+                           or ("print" not in entry and s["next_step"] not in ("Reject", RETRIAGE))):
             continue
         if time.time() > DEADLINE - MODEL_TIMEOUT_S:
             break
@@ -2828,11 +2865,37 @@ def observe_parks(run):
             o = settle(issue, view, run)
             if o:
                 write_settlement(issue, view, o, run)
+            if not o and awaits_close(issue, view):
+                awaiting[key] = view.kind
+            else:
+                awaiting.pop(key, None)
         except Outage:
             raise
         except RuntimeError as e:
             log(f"{key}: settling triage's own question failed: {e}")
             run.unsettled.add(key)
+
+
+def awaits_close(issue, view):
+    """Whether triage's own question in the owner's newest triage record, still his newest step record, was answered
+    "close as not planned" (flow_contract.awaits_close): the flag stays until the issue is closed."""
+    return bool(view.kind and view.complete and flow_contract.awaits_close(flow_contract.parse_decision(view.body),
+                                                                          view.settled)
+                and flow_contract.newest_step_record(issue["comments"], proj(issue).owner) is view.record)
+
+
+def report_awaiting_close(run):
+    """The chat line of every open issue whose triage question was answered "close as not planned", each round until
+    it is closed (owner's answer 1A of 04.12.2026, #70); an issue closed or gone from the index is forgotten."""
+    awaiting = run.state["awaiting_close"]
+    for key in sorted(awaiting):
+        s = run.index.get(key)
+        if not (s and s["open"]):
+            awaiting.pop(key)
+            continue
+        what = "the Reject" if awaiting[key] == "reject" else "the idea from an outside author"
+        run.report.append(f"{key} [triage] {plain(s['title'])}: {flow_contract.AWAITING_CLOSE} (the owner chose to "
+                          f"close {what} as not planned)")
 
 
 def open_question(issue, run):
@@ -3014,6 +3077,7 @@ def apply_full(issue, r, cands, run, rec):
     dup = dup_block(check, key)
     flag_ids = proj(issue).question(issue["repo"])
     row_text = block = ""
+    old = None
     if park:
         row_text = park_flag_row(issue, asked_again(view))
         old = (flow_contract.decision_stamp(view.body, view.record)
@@ -3075,6 +3139,8 @@ def apply_full(issue, r, cands, run, rec):
             unflagged[key] = park
         else:
             unflagged.pop(key, None)
+        if park == "outside-idea" and not old:     # asked afresh, not an open question re-rendered with its stamp
+            asked_outside(run, key)
     run.threads.pop(key, None)
     if DUPLICATE_CHECK and not run.dry:            # the new record flags this issue or no longer does
         flags = run.state["dup_flags"]
@@ -3943,6 +4009,15 @@ def _items(x):
     return x.items() if isinstance(x, dict) else ()
 
 
+def _stamp_ok(text):
+    """Whether text is a GitHub timestamp ("2026-11-01T00:30:00Z") that names a real time."""
+    try:
+        iso_time(text)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(flow_contract.TIME_RE, text))
+
+
 def _texts(x):
     return isinstance(x, dict) and all(isinstance(v, str) for v in x.values())
 
@@ -4018,6 +4093,14 @@ def load_state():
                 and (v.get("before") is None or isinstance(v.get("before"), str)))
     state["park_pending"] = {k: v for k, v in _items(state.get("park_pending")) if pending_ok(v)}
     state["parks_unflagged"] = {k: v for k, v in _items(state.get("parks_unflagged")) if v in PARK_STEPS}
+    # triage's own questions answered "close as not planned": the chat line every round until the issue is closed
+    # (owner's answer 1A of 04.12.2026, #70); None (a state from before it) makes observe_parks look at them all once
+    state["awaiting_close"] = ({k: v for k, v in _items(state["awaiting_close"]) if v in PARK_STEPS}
+                               if isinstance(state.get("awaiting_close"), dict) else None)
+    # when triage last asked an outside idea's question afresh, and the issues whose new question waits for that day to
+    # pass (owner's answer 5A of 04.12.2026, #70)
+    for name in ("outside_asked", "asks_held"):
+        state[name] = {k: v for k, v in _items(state.get(name)) if isinstance(v, str) and _stamp_ok(v)}
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
     # the judge calls of the issues whose last check found no room for them (judge_calls), so the backfill does not
@@ -4281,6 +4364,7 @@ def main():
             run_umbrellas(run)
             run.save()
             observe_parks(run)         # the owner's answers to triage's own questions, before change detection
+            report_awaiting_close(run)
             detect_changes(run, milestones)
             finish_flags(run)          # flags an earlier round left half written (F2), before the observation pass
             finish_parks(run)          # triage's own questions an earlier round left half written

@@ -492,6 +492,81 @@ def settlement(decision, answers, own_comments, flag, park_complete):
     return Settlement(UNPARSABLE if not valid else OPEN, letters, None)
 
 
+# a step's own question when the step comes back to it (owner's answers 2A and 3B of 04.12.2026, #70): a park is
+# complete once the flag was set after the decision's stamp (the issue's timeline holds the event); a record whose flag
+# was never set (the step stopped between the record and the flag) is parked again, and a flag cleared after it was set,
+# by anyone with write access, is the owner's decision "everything as recommended". Triage's own questions (a Kind
+# line) are settled by triage, never here.
+RESUME, AS_RECOMMENDED, REPARK, WAIT, BROKEN = "resume", "as-recommended", "re-park", "wait", "unparsable"
+# action: one of the five above; letters: question number -> option letter the step works in (RESUME: the recorded
+# answers, possibly none after his own comment; AS_RECOMMENDED: the recorded ones plus the recommended option of every
+# other question); settled: the Settlement it rests on
+Resume = namedtuple("Resume", "action letters settled")
+FLAG_SET_EVENTS = ("IssueFieldAddedEvent", "IssueFieldChangedEvent")
+# the issue's newest issue-field changes (oldest first): IssueFieldAddedEvent when the flag is set, Removed when cleared
+FIELD_EVENT = "id createdAt issueField{... on IssueFieldCommon{name}}"
+FLAG_EVENTS_Q = ("query($id:ID!){node(id:$id){... on Issue{timelineItems(last:50,itemTypes:[ISSUE_FIELD_ADDED_EVENT,"
+                 "ISSUE_FIELD_CHANGED_EVENT,ISSUE_FIELD_REMOVED_EVENT]){nodes{__typename "
+                 f"... on IssueFieldAddedEvent{{{FIELD_EVENT}}} ... on IssueFieldChangedEvent{{{FIELD_EVENT}}} "
+                 f"... on IssueFieldRemovedEvent{{{FIELD_EVENT}}}}}}}}}}}}}")
+
+
+def flag_events(gql, issue_id):
+    """The flag's changes in an issue's timeline, oldest first, as FLAG_EVENTS_Q returns them (__typename, id,
+    createdAt, issueField); gql(query, **variables) returns GraphQL's data."""
+    nodes = (((((gql(FLAG_EVENTS_Q, id=issue_id) or {}).get("node") or {}).get("timelineItems") or {}).get("nodes"))
+             or ())
+    return [n for n in nodes if ((n or {}).get("issueField") or {}).get("name") == FLAG_FIELD]
+
+
+def flag_set_since(events, when):
+    """Whether the flag was set at or after when (an aware datetime; GitHub's times have whole seconds, like a
+    decision stamp) by one of events (FLAG_EVENTS_Q nodes)."""
+    return any((e or {}).get("__typename") in FLAG_SET_EVENTS and ((e.get("issueField") or {}).get("name")
+                                                                    == FLAG_FIELD)
+               and _time(e["createdAt"]) >= when for e in events or ())
+
+
+def step_resume(decision, answers, own_comments, flag, events, stamp):
+    """What a step does with its own newest question when it comes back to it: decision is (questions, errors) of
+    parse_decision, answers and own_comments come from answers_after, flag is the issue's flag (None where the
+    repository has no field Question), events its flag events (flag_events) and stamp the decision's stamp. RESUME
+    with the answers (a relayed series for every question, or his own comment, which settles the whole series), else
+    BROKEN for a question that does not parse, WAIT while the flag is set or cannot be, REPARK when the flag was never
+    set after the stamp, AS_RECOMMENDED when it was set and is cleared now. Raises ValueError for triage's own
+    questions."""
+    questions, errors = decision
+    if any(q.get("kind") for q in questions or ()):
+        raise ValueError("triage's own questions are settled by triage, not by a step")
+    complete = bool(stamp) and flag_set_since(events, stamp.time)
+    s = settlement(decision, answers, own_comments, flag, complete)
+    if s.state in (ANSWERED, OWN_COMMENT):
+        return Resume(RESUME, s.letters, s)
+    if errors or not questions:
+        return Resume(BROKEN, s.letters, s)
+    if s.state == HAND_CLEARED:
+        letters = {q["number"]: s.letters.get(q["number"]) or recommended_letter(q) for q in questions}
+        return Resume(AS_RECOMMENDED, letters, s)
+    return Resume(REPARK if flag is False else WAIT, s.letters, s)
+
+
+def as_recommended_lines(decision, resume, date):
+    """The `## Decided` lines of the questions a hand-clear settled as recommended (not those with a recorded answer):
+    one per question, its option and the reason, date dd.mm.yyyy of the clear."""
+    questions, _ = decision
+    if resume.action != AS_RECOMMENDED or not DATE_RE.fullmatch(date):
+        raise ValueError("not a hand-clear, or not a date dd.mm.yyyy")
+    out = []
+    for q in questions:
+        if q["number"] in resume.settled.letters:
+            continue
+        letter = resume.letters[q["number"]]
+        title = next(o["title"] for o in q["options"] if o["letter"] == letter)
+        out.append(f"- Q{q['number']} ({letter}) {title} As recommended: the flag was cleared by hand on {date}, "
+                   "which counts as the owner's decision \"everything as recommended\".")
+    return out
+
+
 # a triage record's Decisions table and its Flag row: triage's own question waits with the flag it set, or, where the
 # repository had no field Question, with the "not set" row, and that open question counts as waiting like a flagged one
 DECISIONS_RE = re.compile(r"(?:(?<=\n\n)|\A)### Decisions of this triage\n\n((?:\|[^\n]*\n)+)")
@@ -522,6 +597,36 @@ def is_waiting(item, record_body=None):
     """Whether an issue waits for the owner: the flag is set, or its newest triage record (record_body) holds triage's
     own question with the "not set" Flag row; and it is not an umbrella (umbrellas are never flagged)."""
     return (item.get("flag") is True or unflagged_question(record_body)) and not item.get("subs_total")
+
+
+# what a question asks of whoever lists the owner's questions (the questioner's summary, triage's chat line): it waits
+# for him, it was answered "close as not planned" and waits to be closed (the flag stays until the issue is closed,
+# owner's answer 1A of 04.12.2026, #70), or it is settled
+WAITING, AWAITING_CLOSE, SETTLED = "waiting", "answered, waiting to be closed", "answered"
+CLOSE_LETTERS = {"reject": REJECT_CLOSE, "outside-idea": OUTSIDE_CLOSE}
+
+
+def awaits_close(decision, settled):
+    """Whether a decision ((questions, errors) of parse_decision) is triage's own question (a Reject or an outside
+    idea) whose settlement is the answer "close as not planned": the issue keeps its flag until it is closed."""
+    questions, errors = decision
+    return bool(questions and not errors and len(questions) == 1 and questions[0]["kind"] in CLOSE_LETTERS
+                and settled and settled.state == ANSWERED
+                and settled.letters.get(1) == CLOSE_LETTERS[questions[0]["kind"]])
+
+
+def question_state(item, record_body, decision, settled):
+    """How an issue's newest question stands: AWAITING_CLOSE (awaits_close), SETTLED (answered, by a relayed series,
+    his own comment or the flag cleared by hand), WAITING (is_waiting and not settled), or None (nothing waits, or an
+    umbrella). record_body is the newest triage record's body; decision and settled (a Settlement or None) belong to
+    the newest step record."""
+    if item.get("subs_total"):
+        return None
+    if settled is not None and awaits_close(decision, settled):
+        return AWAITING_CLOSE
+    if settled is not None and settled.state in (ANSWERED, OWN_COMMENT, HAND_CLEARED):
+        return SETTLED
+    return WAITING if is_waiting(item, record_body) else None
 
 
 def text_digest(title, body):

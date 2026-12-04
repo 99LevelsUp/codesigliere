@@ -104,7 +104,7 @@ def load_migration():
         m.bind(t, fc)
         m.DIR = redirect(m.DIR)
         EXTRA_QUERIES.update({m.OPTIONS_Q: ("OPTIONS_Q", "_options_q"), m.ITEMS_Q: ("ITEMS_Q", "_board_items"),
-                              m.FLAG_EVENTS_Q: ("FLAG_EVENTS_Q", "_flag_events")})
+                              fc.FLAG_EVENTS_Q: ("FLAG_EVENTS_Q", "_flag_events")})
         _migration.append(m)
     return _migration[0]
 
@@ -215,6 +215,9 @@ class FakeGitHub:
         self.strategy, self.milestones, self.issue_fields = {}, {}, {}
         self.writes, self.calls, self.faults = [], [], []
         self._clock, self._comment_id = 0, 100
+        # reads of the flag's timeline events that miss a new event: GitHub records it a moment after the mutation
+        # returns (seen live on 04.12.2026, ev3-cockpit#51)
+        self.timeline_lag = 0
         if repos:
             self.add_project(owner, number, repos)
 
@@ -375,7 +378,7 @@ class FakeGitHub:
         issue["flag"] = on
         issue["timeline"].append(dict(type="IssueFieldAddedEvent" if on else "IssueFieldRemovedEvent",
                                       field="Question", value="Waiting" if on else None, actor=actor, at=stamp,
-                                      id=f"IFE-{issue['key']}-{len(issue['timeline']) + 1}"))
+                                      id=f"IFE-{issue['key']}-{len(issue['timeline']) + 1}", hidden=self.timeline_lag))
         return stamp
 
     def question_ids(self, repo):
@@ -626,9 +629,15 @@ class FakeGitHub:
         issue = next((i for i in self.issues.values() if i["id"] == v["id"]), None)
         if not issue:
             self._not_found(f"a node with the global id of '{v['id']}'")
+        shown = []
+        for e in issue["timeline"]:
+            if e.get("hidden"):
+                e["hidden"] -= 1        # not recorded yet for this read
+            else:
+                shown.append(e)
         return {"node": {"timelineItems": {"nodes": [
             {"__typename": e["type"], "id": e["id"], "createdAt": e["at"], "issueField": {"name": e["field"]}}
-            for e in issue["timeline"][-50:]]}}}
+            for e in shown[-50:]]}}}
 
     OPTION_INPUT_RE = re.compile(r'\{(?:id:("(?:[^"\\]|\\.)*"),)?name:("(?:[^"\\]|\\.)*"),color:([A-Z]+),'
                                  r'description:("(?:[^"\\]|\\.)*")\}')

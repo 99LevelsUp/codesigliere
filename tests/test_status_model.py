@@ -1,5 +1,5 @@
 """The status model (bundle #70): Status shows the phase only (Backlog, Analyzed, Planned, Done); Next step offers
-Ideate, Brainstorm, Debug, Reject, Triage and Done, and only scripts set Triage; umbrellas take the least advanced phase
+Ideate, Brainstorm, Debug, Reject, Triage and Done, and the model never sets Triage; umbrellas take the least advanced phase
 of their open sub-issues and never carry the flag; the good-first-issue guard reads the flag (69-R1, 69-R4, 69-R7,
 69-R8, 65-R1, 65-R2).
 

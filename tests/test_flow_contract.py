@@ -610,6 +610,128 @@ class TakeCheck(unittest.TestCase):
                 self.assertFalse(fc.is_waiting(item))
 
 
+class AwaitingClose(unittest.TestCase):
+    """Owner's answer 1A of 04.12.2026 (#70): triage's own question answered "close as not planned" keeps its flag
+    until the issue is closed, and the contract names that state, so the questioner lists it apart from the questions
+    that wait for the owner."""
+
+    def state(self, block, letters, flag=True):
+        rec = triage_record(at(0), block)
+        comments = [rec, relayed(rec, letters, at(2))] if letters else [rec]
+        decision = fc.parse_decision(rec["body"])
+        return fc.question_state({"flag": flag, "subs_total": 0}, None, decision, settle(comments, flag=flag))
+
+    def test_a_close_answer_awaits_the_closing(self):
+        for block, letter in ((fc.reject_block(), fc.REJECT_CLOSE), (fc.outside_idea_block(), fc.OUTSIDE_CLOSE)):
+            with self.subTest(kind=block[0]["kind"]):
+                self.assertEqual(self.state(block, {1: letter}), fc.AWAITING_CLOSE)
+                self.assertEqual(self.state(block, {1: letter}, flag=False), fc.AWAITING_CLOSE)
+                self.assertTrue(fc.awaits_close(fc.parse_decision(triage_record(at(0), block)["body"]),
+                                                fc.Settlement(fc.ANSWERED, {1: letter}, None)))
+
+    def test_other_answers_are_settled_and_an_open_question_waits(self):
+        self.assertEqual(self.state(fc.reject_block(), {1: fc.REJECT_DECLINE}), fc.SETTLED)
+        self.assertEqual(self.state(fc.outside_idea_block(), {1: fc.OUTSIDE_APPROVE}), fc.SETTLED)
+        self.assertEqual(self.state(fc.reject_block(), {}), fc.WAITING)
+        self.assertEqual(self.state(fc.reject_block(), {}, flag=False), fc.SETTLED)       # cleared by hand
+        rec = triage_record(at(0))
+        decision, open_ = fc.parse_decision(rec["body"]), settle([rec], flag=None)
+        self.assertIsNone(fc.question_state({"flag": None, "subs_total": 0}, None, decision, open_))
+        self.assertIsNone(fc.question_state({"flag": False, "subs_total": 0}, None, (None, []), None))
+
+    def test_a_step_s_question_never_awaits_a_closing(self):
+        rec = record(PARSED, at(0))
+        comments = [rec, relayed(rec, {1: "a", 2: "a"}, at(2))]
+        decision = fc.parse_decision(rec["body"])
+        self.assertFalse(fc.awaits_close(decision, settle(comments)))
+        self.assertEqual(fc.question_state({"flag": True, "subs_total": 0}, None, decision, settle(comments)),
+                         fc.SETTLED)
+        self.assertEqual(fc.question_state({"flag": True, "subs_total": 0}, None, decision, settle([rec])),
+                         fc.WAITING)
+
+    def test_an_umbrella_is_neither(self):
+        rec = triage_record(at(0))
+        comments = [rec, relayed(rec, {1: fc.REJECT_CLOSE}, at(2))]
+        self.assertIsNone(fc.question_state({"flag": True, "subs_total": 2}, None, fc.parse_decision(rec["body"]),
+                                            settle(comments)))
+
+
+class StepResume(unittest.TestCase):
+    """Owner's answer 2A of 04.12.2026 (#70, doc review F2): a step that finds its question without answers re-parks a
+    record whose flag was never set after its stamp (a park that crashed between the record and the flag); a flag the
+    owner cleared by hand after it was set means "everything as recommended", which the step writes into
+    `## Decided`. Whoever cleared it counts as the owner (3B: anyone with write access, no actor check)."""
+
+    def event(self, kind, when, field="Question"):
+        return {"__typename": kind, "id": f"E{next(_ids)}", "createdAt": iso(when), "issueField": {"name": field}}
+
+    def resume(self, comments, flag, events):
+        rec = fc.newest_step_record(comments, OWNER)
+        answers, own = fc.answers_after(rec, comments, OWNER)
+        return fc.step_resume(fc.parse_decision(rec["body"]), answers, own, flag, events,
+                              fc.decision_stamp(rec["body"], rec))
+
+    def test_the_flag_set_since_the_stamp(self):
+        set_, cleared = self.event("IssueFieldAddedEvent", at(1)), self.event("IssueFieldRemovedEvent", at(3))
+        self.assertTrue(fc.flag_set_since([set_, cleared], at(0)))
+        self.assertTrue(fc.flag_set_since([self.event("IssueFieldAddedEvent", at(0))], at(0)))  # the same second
+        self.assertTrue(fc.flag_set_since([self.event("IssueFieldChangedEvent", at(2))], at(0)))
+        self.assertFalse(fc.flag_set_since([set_, cleared], at(2)))                 # set before this question
+        self.assertFalse(fc.flag_set_since([cleared], at(0)))
+        self.assertFalse(fc.flag_set_since([self.event("IssueFieldAddedEvent", at(5), field="Bundle")], at(0)))
+        self.assertFalse(fc.flag_set_since([], at(0)))
+
+    def test_answers_resume_the_step(self):
+        rec = record(PARSED, at(0))
+        r = self.resume([rec, relayed(rec, {1: "b", 2: "a"}, at(2))], False, [])
+        self.assertEqual((r.action, r.letters), (fc.RESUME, {1: "b", 2: "a"}))
+        own = comment("Take (b) for both.", at(2))
+        r = self.resume([rec, own], True, [])
+        self.assertEqual((r.action, r.letters, r.settled.comment), (fc.RESUME, {}, own))
+
+    def test_a_park_whose_flag_was_never_set_is_parked_again(self):
+        rec = record(PARSED, at(0))
+        for events in ([], [self.event("IssueFieldAddedEvent", at(-5)), self.event("IssueFieldRemovedEvent", at(-4))]):
+            with self.subTest(events=len(events)):
+                self.assertEqual(self.resume([rec], False, events).action, fc.REPARK)
+
+    def test_a_flag_cleared_by_hand_takes_every_recommendation(self):
+        rec = record(PARSED, at(0))
+        events = [self.event("IssueFieldAddedEvent", at(0, 1)), self.event("IssueFieldRemovedEvent", at(9))]
+        r = self.resume([rec], False, events)
+        self.assertEqual((r.action, r.letters), (fc.AS_RECOMMENDED, {1: "a", 2: "c"}))
+        partly = self.resume([rec, relayed(rec, {2: "b"}, at(2))], False, events)       # a recorded answer stays
+        self.assertEqual((partly.action, partly.letters), (fc.AS_RECOMMENDED, {1: "a", 2: "b"}))
+        self.assertEqual(fc.as_recommended_lines(fc.parse_decision(rec["body"]), partly, "04.12.2026"), [
+            "- Q1 (a) Counts only: one line and the re-ask button. As recommended: the flag was cleared by hand on "
+            "04.12.2026, which counts as the owner's decision \"everything as recommended\"."])
+
+    def test_a_set_flag_or_a_repository_without_the_field_waits(self):
+        rec = record(PARSED, at(0))
+        self.assertEqual(self.resume([rec], True, [self.event("IssueFieldAddedEvent", at(1))]).action, fc.WAIT)
+        self.assertEqual(self.resume([rec], None, []).action, fc.WAIT)
+
+    def test_an_unparsable_question_is_reported_never_taken_as_recommended(self):
+        bad = comment(f"{BRAINSTORM}\n\n## Decision\n\nWhat now?", at(0))
+        for flag, events in ((False, [self.event("IssueFieldAddedEvent", at(1))]), (False, []), (True, [])):
+            with self.subTest(flag=flag, events=len(events)):
+                self.assertEqual(self.resume([bad], flag, events).action, fc.BROKEN)
+        own = comment("Do (a).", at(2))
+        self.assertEqual(self.resume([bad, own], False, []).action, fc.RESUME)
+
+    def test_triage_s_own_questions_are_not_a_step_s(self):
+        rec = triage_record(at(0))
+        with self.assertRaises(ValueError):
+            self.resume([rec], False, [])
+
+    def test_the_flag_events_reader_keeps_the_question_field_only(self):
+        mine, other = self.event("IssueFieldAddedEvent", at(1)), self.event("IssueFieldAddedEvent", at(2), "Bundle")
+        gql = FakeGql({"node": {"timelineItems": {"nodes": [mine, other, None]}}})
+        self.assertEqual(fc.flag_events(gql, "I-1"), [mine])
+        self.assertEqual(gql.calls, [(fc.FLAG_EVENTS_Q, {"id": "I-1"})])
+        self.assertEqual(fc.flag_events(FakeGql({"node": None}), "I-1"), [])
+
+
 class KeptDecline(unittest.TestCase):
     """A declined Reject is kept as a line with the title-and-body digest; triage proposes no Reject
     while a kept decline has the current digest. The questioner writes the same line (66-R8)."""
