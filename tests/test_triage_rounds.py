@@ -49,7 +49,6 @@ class FullRound(RoundTest):
             ("labels+", "a#1", ("documentation",)),
             ("state",),                                         # the picks' reasons, before the first link (#12)
             ("link", "a#1", "a#2"),
-            ("field", "a#1", "Status", "Reject proposed"),      # Status change
             ("comment+", "a#1", "estimates"),                   # estimate history before the comment (#9)
             ("comment+", "a#1", "triage"),
             ("ledger", "a#1", "triage"),
@@ -60,8 +59,8 @@ class FullRound(RoundTest):
         ])
 
     def test_write_order_with_a_priority(self):
-        """A new idea by an outside author takes the Priority path too: it moves to Needs decision, and its
-        Priority comes between Estimate and Next step, capped at P2 while it waits for the owner."""
+        """A new idea by an outside author takes the Priority path too: its Status stays Backlog, and its Priority
+        comes between Estimate and Next step, capped at P2 while it waits for the owner."""
         self.gh.add_issue("a", 1, title="Parser drops comments", body="The parser drops comments.", author="stranger",
                           association="NONE")
         self.gh.search["a"] = [2]
@@ -78,7 +77,6 @@ class FullRound(RoundTest):
             ("labels+", "a#1", ("documentation",)),
             ("state",),
             ("link", "a#1", "a#2"),
-            ("field", "a#1", "Status", "Needs decision"),       # the outside idea waits for the owner
             ("comment+", "a#1", "estimates"),
             ("comment+", "a#1", "triage"),
             ("ledger", "a#1", "triage"),
@@ -94,7 +92,7 @@ class FullRound(RoundTest):
         r = harness.run_round(self.gh, self.model)
         issue = self.gh.issue("a#1")
         self.assertEqual(self.gh.fields("a#1"),
-                         {"Product": "P", "Status": "Reject proposed", "Estimate": 60, "Next step": "Reject"})
+                         {"Product": "P", "Status": "Backlog", "Estimate": 60, "Next step": "Reject"})
         self.assertEqual((issue["type"], issue["labels"], issue["related"]), ("Task", ["documentation"], {"a#2"}))
         self.assertEqual(self.gh.issue("a#2")["related"], {"a#1"})
         triage = self.gh.comment("a#1", t.TRIAGE_MARK)
@@ -247,12 +245,12 @@ class Harness(RoundTest):
         item = self.gh.issue("a#5")["items"][self.gh.project_id]["id"]
         good = ["gh", "project", "item-edit", "--project-id", self.gh.project_id, "--id", item,
                 "--field-id", self.gh.field_id("Status"), "--single-select-option-id",
-                self.gh.option_id("Status", "Ready")]
+                self.gh.option_id("Status", "Analyzed")]
         for i, bad in ((4, "PVT-nope"), (6, "PVTI-nope"), (8, "F-nope"), (10, "O-nope")):
             with self.subTest(arg=good[i - 1]), self.assertRaises(harness.UnknownCall):
                 self.gh.run(good[:i] + [bad] + good[i + 1:])
         self.gh.run(good)
-        self.assertEqual(self.gh.fields("a#5"), {"Status": "Ready"})
+        self.assertEqual(self.gh.fields("a#5"), {"Status": "Analyzed"})
 
     def test_a_lock_left_by_an_earlier_round_is_not_a_silent_skip(self):
         import fcntl

@@ -7,9 +7,10 @@ A project that lacks a required field or option is skipped with a notice; the ot
 
 Step 3 (triage) of the owner's roadmap-issue-flow. Every run handles:
   umbrella   open issue with sub-issues, no model: Estimate = sum of its sub-issues (recursive),
-             Status = its least advanced sub-issue (Needs decision first), Priority = the most urgent
-             of its open sub-issues (kept when none has one), Next step empty. When all sub-issues
-             are done it stays In progress until the final check of the whole.
+             Status = the least advanced phase of its sub-issues, Priority = the most urgent of its open
+             sub-issues (kept when none has one), Next step empty, never the flag (one set by hand is
+             cleared and reported). When all sub-issues are done it stays Planned until the final check
+             of the whole.
   full       open leaf issue without Estimate or Next step (or reopened after Done): Estimate, Priority (set
              when empty, changed only for a re-evaluation trigger that fired), Next step, issue type, labels,
              related issues, the triage comment and an estimate-history row.
@@ -46,9 +47,9 @@ withholds the text of outside authors' candidate issues and neutralises what it 
 are enforced by this file: milestones are never touched; Priority is filled when empty, derived on umbrellas and
 changed on a leaf only for a re-evaluation trigger that fired, never set on Reject, at most P2 for a thread with outside
 authors unless the owner's own words in it decide;
-Status is written only when empty, Backlog -> Reject proposed, Backlog -> Needs decision for an
-outside author's idea, and on umbrellas; Next step is written last because it marks an issue as
-triaged; an issue with any outside author in its thread is analysed alone.
+Status shows the phase only and is written only when empty and on umbrellas; Next step is written last because
+it marks an issue as triaged, and Triage is never the model's choice; an issue with any outside author in its thread
+is analysed alone.
 
 Hermes cron runs it as a no-agent job: stdout is delivered to the owner verbatim, so the script
 prints only what changed, issues it gave up on, and outages lasting about an hour.
@@ -80,12 +81,14 @@ def load_contract():
 
 flow_contract = load_contract()
 
-BACKLOG, NEEDS_DECISION, REJECT_PROPOSED = "Backlog", "Needs decision", "Reject proposed"
-READY, IN_PROGRESS, DONE = "Ready", "In progress", "Done"
-# an umbrella shows its least advanced sub-issue; a pending owner decision anywhere below comes first
-UMBRELLA_RANK = {NEEDS_DECISION: 0, REJECT_PROPOSED: 0, BACKLOG: 1, READY: 2, IN_PROGRESS: 3, DONE: 4}
-RANK_STATUS = {0: NEEDS_DECISION, 1: BACKLOG, 2: READY, 3: IN_PROGRESS, 4: DONE}
-OPEN_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject")
+# Status shows the phase only; whether the owner is asked something is the flag (the issue field Question)
+BACKLOG, ANALYZED, PLANNED, DONE = "Backlog", "Analyzed", "Planned", "Done"
+# an umbrella shows the least advanced phase of its sub-issues; a Status the script does not know ranks as Backlog
+UMBRELLA_RANK = {BACKLOG: 1, ANALYZED: 2, PLANNED: 3, DONE: 4}
+RANK_STATUS = {1: BACKLOG, 2: ANALYZED, 3: PLANNED, 4: DONE}
+# the next steps the model chooses from; Triage (a full re-triage after the owner's answer) is set only by scripts
+OPEN_STEPS = ("Ideate", "Brainstorm", "Debug", "Reject")
+RETRIAGE = "Triage"
 ISSUE_TYPES = ("Bug", "Feature", "Task")
 # Priority levels, most urgent first: now, next, later, doubtful. A board option belongs to the level its name
 # starts with ("P2 next"); the script reads and writes levels, and the boards keep their names.
@@ -97,8 +100,8 @@ PRIORITY_BASES = {"owner": "the owner's words", "strategy": "the strategy", "nat
 OUTSIDE_TOP_PRIORITY = "P2"
 # project fields the script needs, with the options it writes (None: not a single-select field; Priority: one
 # option per level, checked by discover)
-REQUIRED_FIELDS = {"Status": (BACKLOG, NEEDS_DECISION, REJECT_PROPOSED, READY, IN_PROGRESS, DONE),
-                   "Estimate": None, "Next step": (*OPEN_STEPS, "Done"), "Priority": ()}
+REQUIRED_FIELDS = {"Status": (BACKLOG, ANALYZED, PLANNED, DONE),
+                   "Estimate": None, "Next step": (*OPEN_STEPS, RETRIAGE, "Done"), "Priority": ()}
 BASE_LABELS = {
     "documentation": "the work is mainly documentation.",
     "security": "the issue concerns a security impact (a vulnerability, a hardening, secrets, permissions, untrusted "
@@ -108,9 +111,9 @@ BASE_LABELS = {
                         "the change is small and self-contained. Remove it when that no longer holds.",
 }
 # good first issue = an agent alone can solve it; never with a label that needs a human, a next step that
-# needs the owner, or a pending owner decision
+# needs the owner, or a pending owner decision (the flag)
 NEEDS_HUMAN = frozenset({"needs-brick", "needs-prototype", "needs-bakeoff", "help wanted"})
-NEEDS_HUMAN_STEPS = ("Ideate", "Decide", "Reject")
+NEEDS_HUMAN_STEPS = ("Ideate", "Reject")
 FLAG_LABELS = {      # flags, independent of the next step
     "needs-prototype": "the main open question is how something should behave, look or read, and only a throwaway "
                        "prototype tried by a human settles it (UI, displays, UX flows).",
@@ -181,8 +184,8 @@ TRIAGE_MARK = MARK_PREFIX + "triage -->"
 CLOSED_MARK = MARK_PREFIX + "closed -->"
 ESTIMATES_MARK = MARK_PREFIX + "estimates -->"
 BRAINSTORM_MARK = MARK_PREFIX + "brainstorm -->"    # exactly: brainstorm-decision and the like are other records
-# an issue with one of these Statuses has an analysis (#39); #66 renames Ready and In progress to the last two
-ANALYSED_STATUSES = (READY, IN_PROGRESS, "Analyzed", "Planned")
+# an issue with one of these Statuses has an analysis (#39)
+ANALYSED_STATUSES = (ANALYZED, PLANNED)
 # sub-issues that ideation made from an outside author's issue carry this line and stay "outside"
 OUTSIDE_SOURCE_RE = re.compile(r"^Source:.*\(outside author\)", re.M | re.I)
 # GitHub's duplicate marking, which triage posts bare (see flow_contract.py: the owner predicate never reads it as
@@ -874,8 +877,7 @@ def rules(project):
 
 Next step (exactly one per issue):
 - Ideate: the issue covers MORE THAN ONE separate problem, or names only an area/goal without a concrete behaviour. Ideation will split it into separate problems, one sub-issue per problem (with order and dependencies); the issue itself becomes an umbrella.
-- Brainstorm: ONE concrete problem whose scope, boundaries, success criteria or details still need clarifying; a detailed analysis turns it into an unambiguous spec. Also when the spec is already clear: the clarification is then short.
-- Decide: the issue is essentially a question for the owner: a choice between named options, or whether to adopt an external technology/approach. The stage prepares the decision: the options and a recommendation for the owner.
+- Brainstorm: ONE concrete problem whose scope, boundaries, success criteria or details still need clarifying; a detailed analysis turns it into an unambiguous spec. Also when the spec is already clear: the clarification is then short. Also when the issue is essentially a question for the owner (a choice between named options, or whether to adopt an external technology/approach): the stage compares the options, prepares a recommendation and asks the owner.
 - Debug: something that exists behaves wrongly; a root-cause diagnosis comes first.
 - Reject: recommend closing as "not planned" - {"" if DUPLICATE_CHECK else "a duplicate of another open issue, "}already done, obsolete, contrary to the recorded strategy or decisions (STRATEGY.md, REQUIREMENTS.md, owner's comments), not actionable, not actually a bug, or spam. The owner decides; give the reason and the evidence.
 Flags, independent of the next step, as labels (only when clearly needed):
@@ -1234,8 +1236,8 @@ def related_section(issue, earlier, linked, run, force=None, asked=None):
                          {**fill, **(force or {})})
 
 
-OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits in Needs decision for the owner to approve it "
-                     "(or close it) before any further work.**")
+OUTSIDE_IDEA_NOTE = ("**Idea from an outside author: it waits for the owner to approve it (or close it) before any "
+                     "further work.**")
 
 
 def header(kind, trusted, note=""):
@@ -1508,13 +1510,13 @@ def link_related(issue, picks, run, changes):
 
 
 def plan_labels(issue, r, decision_pending=False):
-    """Labels to add and remove. decision_pending: the issue waits for the owner (e.g. an outside idea)."""
+    """Labels to add and remove. decision_pending: the issue waits for the owner (e.g. an outside idea); so does one
+    that carries the flag."""
     allowed = proj(issue).labels(issue["repo"])
     add = {l for l in r["labels_add"] if l in allowed} - set(issue["labels"])
     rem = {l for l in r["labels_remove"] if l in allowed} & set(issue["labels"])
     after = (set(issue["labels"]) | add) - rem
-    if (decision_pending or issue["status"] in (NEEDS_DECISION, REJECT_PROPOSED)
-            or r["next_step"] in NEEDS_HUMAN_STEPS or after & NEEDS_HUMAN):
+    if decision_pending or issue["flag"] or r["next_step"] in NEEDS_HUMAN_STEPS or after & NEEDS_HUMAN:
         add.discard("good first issue")
         if "good first issue" in issue["labels"]:
             rem.add("good first issue")
@@ -1542,8 +1544,6 @@ def label_contradictions(labels, issue_type, next_step):
     for label in ("duplicate", "invalid", "wontfix"):
         if label in labels and next_step != "Reject":
             found.append(f"label {label}, but the next step is {next_step}, not Reject")
-    if "question" in labels and next_step != "Decide":
-        found.append(f"label question, but the next step is {next_step}, not Decide")
     return found
 
 
@@ -1711,9 +1711,9 @@ def dup_named(body):
 
 
 def left_reject(s):
-    """Whether the owner took an issue out of Reject: open, no longer Reject proposed, and a Next step other than
-    Reject. An empty Next step (a reset, a re-scope by a brainstorm) never is."""
-    return s["open"] and s["status"] != REJECT_PROPOSED and s["next_step"] not in (None, "Reject")
+    """Whether the owner took an issue out of Reject: open and a Next step other than Reject. An empty Next step (a
+    reset, a re-scope by a brainstorm) never is."""
+    return s["open"] and s["next_step"] not in (None, "Reject")
 
 
 def rejected_line(key, index, why):
@@ -2179,9 +2179,9 @@ def flag_in_record(pairs, run):
     """Flags the issue that the confirmed pairs flag (their duplicate side; the first pair's original is the chosen one)
     in its existing triage record, read fresh: the flag block goes before its summary, its Next step row says Reject,
     its old Next step and reason become the first alternative, its related line for each original is script-built. Then,
-    as in full mode: the links, Status Backlog -> Reject proposed, the record, the duplicate marking (mark_or_hold), the
-    ledger, and Next step Reject last (finish_flag; an entry saved in state's dup_pending before the record lets
-    finish_flags complete them in a later round when one fails); Priority is left as it is. A closed issue, an umbrella,
+    as in full mode: the links, the record, the duplicate marking (mark_or_hold), the ledger, and Next step Reject last
+    (finish_flag; an entry saved in state's dup_pending before the record lets finish_flags complete them in a later
+    round when one fails); Priority is left as it is. A closed issue, an umbrella,
     one off the board or one without a record that can take the flag is left alone. Returns its report line, or None."""
     key = pairs[0]["duplicate"]["key"]
     repo, _, n = key.partition("#")
@@ -2202,11 +2202,8 @@ def flag_in_record(pairs, run):
     changes = []
     link_related(s, [(p["original"]["cand"], DUP_RELATED) for p in pairs if p["original"]["key"] not in s["related"]],
                  run, changes)
-    moved = (s["status"] or BACKLOG) == BACKLOG
-    if moved:
-        set_status(s, REJECT_PROPOSED, run.dry, changes)
     pending = dict(originals=[p["original"]["key"] for p in pairs], held=bool(marking_held(pairs[0])),
-                   status=s["status"], moved=moved)
+                   status=s["status"])
     if run.dry:
         save_dry(s, body)
         mark_or_hold(s, pairs[0], run, changes)
@@ -2238,30 +2235,20 @@ def finish_flag(s, pending, run, changes):
     write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
                       status=s["status"], next_step="Reject"), flag_changes(s, pending, changes))
     set_field(s, "Next step", option="Reject")
+    if key in run.index:     # the observation pass of this round reads the index, which holds the round's start
+        run.index[key]["next_step"] = "Reject"
     run.state["dup_flags"][key] = pending["originals"]
     run.state["dup_pending"].pop(key, None)
     run.save()
-
-
-def unflag_status(s, run):
-    """Status Reject proposed -> Backlog for a flag whose record was never written (N3): without it no record would
-    give a reason for the rejection, and the observation pass would never see the issue. Then the ledger and the
-    report."""
-    changes = []
-    set_status(s, BACKLOG, False, changes, " (an interrupted duplicate flag dropped: its record does not hold it)")
-    write_ledger(dict(ts=now_iso(), stage="duplicate", repo=s["repo"], issue=s["number"], title=s["title"],
-                      status=s["status"], next_step=s["next_step"]), changes)
-    run.report.append(f"{s['key']} [duplicate] {plain(s['title'])}: {'; '.join(changes)}")
 
 
 def finish_flags(run):
     """F2: the flags whose record was written in an earlier round but whose later writes failed (state's
     dup_pending), finished with the issue read fresh: the marking (posted once per pair), the ledger and Next step
     Reject. An entry goes without these writes when the issue closed or its record does not flag it with the same
-    original (the record write failed or the owner edited it); when its record holds no flag at all and the Status is
-    still the Reject proposed that this flag set, that Status goes back to Backlog first (unflag_status, N3). When the
-    owner changed its Status meanwhile, the observation pass takes it (dup_flags), which records a rejection. A failed
-    read or write waits for the next round; a dry run leaves the entries alone."""
+    original (the record write failed or the owner edited it). When the owner changed its Status meanwhile, the
+    observation pass takes it (dup_flags), which records a rejection. A failed read or write waits for the next round;
+    a dry run leaves the entries alone."""
     pending = run.state["dup_pending"]
     for key, entry in list(pending.items()) if not run.dry else ():
         repo, _, n = key.partition("#")
@@ -2271,9 +2258,6 @@ def finish_flags(run):
             flagged = [line_key(x[2:]) for label, lines in dup_groups(found and found[1]) if label == DUP_FLAGGED
                        for x in lines]
             if not (s["open"] and flagged[:1] == entry["originals"][:1]):
-                if s["open"] and not flagged and entry.get("moved") and s["next_step"] != "Reject" and \
-                        s["status"] == entry["status"] == REJECT_PROPOSED:
-                    unflag_status(s, run)
                 log(f"{key}: an interrupted flag dropped: the issue is closed or its record does not hold the flag")
                 pending.pop(key)
                 run.save()
@@ -2430,10 +2414,6 @@ def apply_full(issue, r, cands, run, rec):
     outside_idea = not issue["author_trusted"] and r["type"] != "Bug" and r["next_step"] != "Reject"
     note = OUTSIDE_IDEA_NOTE if outside_idea else ""
     status = issue["status"] or BACKLOG            # the Status after this run; ensure_item fills an empty one
-    if status == BACKLOG and r["next_step"] == "Reject":
-        status = REJECT_PROPOSED
-    elif status == BACKLOG and outside_idea:
-        status = NEEDS_DECISION
     priority, priority_rows, priority_change = priority_decision(issue, r, run.triggers.get(key, {}), status,
                                                                  r["next_step"], pending=True)
     add, rem = plan_labels(issue, r, decision_pending=outside_idea)
@@ -2448,8 +2428,6 @@ def apply_full(issue, r, cands, run, rec):
     if missing:
         changes.append(f"label missing in the repository, not added: {', '.join(missing)}")
     linked = link_related(issue, picks, run, changes)
-    if status != issue["status"]:
-        set_status(issue, status, dry, changes, " (outside idea, owner approves first)" if outside_idea else "")
     changes += [c for c in (f"Estimate={r['minutes']}", priority_change, f"Next step={r['next_step']}") if c]
     if flagged:
         also = ", ".join(ref(p["original"]["key"]) for p in flagged[1:])
@@ -3050,7 +3028,7 @@ def umbrella_plan(index):
                 ranks.append(UMBRELLA_RANK.get(status, UMBRELLA_RANK[BACKLOG]))
             status = RANK_STATUS[min(ranks)] if ranks else None
             if status == DONE and s["status"] != DONE:
-                status = IN_PROGRESS              # all sub-issues done: open until the final check of the whole
+                status = PLANNED                  # all sub-issues done: open until the final check of the whole
             memo[key] = (total, counted, missing, status, PRIORITIES[min(urgent)] if urgent else None)
         return memo[key]
 
@@ -3081,16 +3059,17 @@ def end_instruction(issue, priority, changes):
 
 
 def run_umbrellas(run):
-    """Umbrella mode for every open umbrella of the index whose fields differ from its sub-issues', or whose print
-    shows the owner's instruction (holds_row): the row ends in its record before any field is written, so a leaf
-    again never reads triage's umbrella write as the owner's change on the board."""
+    """Umbrella mode for every open umbrella of the index whose fields differ from its sub-issues', that carries the
+    flag (an umbrella never waits for the owner: one set by hand is cleared and reported, N8A), or whose print shows
+    the owner's instruction (holds_row): the row ends in its record before any field is written, so a leaf again never
+    reads triage's umbrella write as the owner's change on the board."""
     dry, report, notices, state = run.dry, run.report, run.notices, run.state
     for key, (est, counted, missing, status, priority) in umbrella_plan(run.index).items():
         s = run.index[key]
         new_est = est if (est or not missing) else None
         if not (s["item"] is None or (new_est is not None and new_est != s["estimate"])
                 or (status and status != s["status"]) or (priority and priority != s["priority"])
-                or s["next_step"] or holds_row(state["priority"]["issues"].get(key))):
+                or s["next_step"] or s["flag"] or holds_row(state["priority"]["issues"].get(key))):
             continue
         try:
             issue = load_issue(s["repo"], s["number"], lean=True)
@@ -3099,6 +3078,8 @@ def run_umbrellas(run):
             ensure_item(issue, dry, None, changes)
             if status and status != issue["status"]:
                 set_status(issue, status, dry, changes)
+            if issue["flag"]:
+                clear_flag(issue, dry, changes, " (an umbrella never waits for the owner; it was set by hand)")
             basis = f"sum of {counted} sub-issues" + (f"; {missing} without an estimate" if missing else "")
             est_changed = new_est is not None and new_est != issue["estimate"]
             if est_changed:

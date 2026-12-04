@@ -115,8 +115,8 @@ class UnknownCall(BaseException):
     script must never cause. Not an Exception, so the script's `except Exception` cannot swallow it."""
 
 
-STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
-NEXT_STEPS = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
+STATUS = ("Backlog", "Analyzed", "Planned", "Done")
+NEXT_STEPS = ("Ideate", "Brainstorm", "Debug", "Reject", "Triage", "Done")
 PRIORITIES = ("P1 now", "P2 next", "P3 later", "P4 doubtful")     # the real boards' names
 REPO_LABELS = ("bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid",
                "question", "wontfix", "security", "needs-prototype", "needs-bakeoff")

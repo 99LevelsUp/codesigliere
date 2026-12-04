@@ -74,7 +74,7 @@ class Prompts(unittest.TestCase):
 
     def test_checker_sees_a_skill_name_put_back(self):
         # the mutation of 58-R8, kept as a test: one parenthesis back makes the full prompt fail
-        with mock.patch.object(t, "rules", lambda project: "- Decide (ce-pov): a question for the owner."):
+        with mock.patch.object(t, "rules", lambda project: "- Brainstorm (ce-pov): a question for the owner."):
             self.assertEqual(skill_names(t.prompt_full(fake_batch("full"))), ["ce-p"])
 
     def test_brainstorm_rule_uses_no_tier_word(self):
@@ -82,7 +82,7 @@ class Prompts(unittest.TestCase):
 
     def test_value_names_stay(self):
         text = t.rules(t.proj("a"))
-        for value in ("Ideate", "Brainstorm", "Decide", "Debug", "Reject"):
+        for value in ("Ideate", "Brainstorm", "Debug", "Reject"):
             self.assertRegex(text, rf"\n- {value}:")
 
     def test_record_names_stages(self):

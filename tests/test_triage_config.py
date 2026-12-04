@@ -16,14 +16,16 @@ t = harness.t
 R = harness.full_result
 REPO_CONFIG = os.path.join(harness.ROOT, "hermes", "triage-config.json")
 
-STATUS = ("Backlog", "Needs decision", "Reject proposed", "Ready", "In progress", "Done")
-NEXT = ("Ideate", "Brainstorm", "Decide", "Debug", "Reject", "Done")
+STATUS = ("Backlog", "Analyzed", "Planned", "Done")
+NEXT = ("Ideate", "Brainstorm", "Debug", "Reject", "Triage", "Done")
 PRIORITY = ("P1 now", "P2 next", "P3 later", "P4 doubtful")     # the real boards' names
 
 
-def board(tag, product=("P",), drop_field=None, drop_option=None):
-    """A fake projectV2 node; every ID carries tag so tests can tell projects apart."""
+def board(tag, product=("P",), drop_field=None, drop_option=None, extra=None):
+    """A fake projectV2 node; every ID carries tag so tests can tell projects apart. extra: more options per field
+    (the old ones a board keeps during the migration)."""
     def select(name, options):
+        options = (*options, *(extra or {}).get(name, ()))
         opts = [{"id": f"{tag}-{name}-{o}", "name": o} for o in options if (name, o) != drop_option]
         return {"id": f"{tag}-F-{name}", "name": name, "options": opts}
     fields = [select("Status", STATUS), {"id": f"{tag}-F-Estimate", "name": "Estimate"},
@@ -132,7 +134,8 @@ class Discover(unittest.TestCase):
         p = self.discover(board("X"))
         self.assertEqual(p.id, "X-PROJECT")
         self.assertEqual(p.field("Next step"), "X-F-Next step")
-        self.assertEqual(p.option("Status", "Reject proposed"), "X-Status-Reject proposed")
+        self.assertEqual(p.option("Status", "Analyzed"), "X-Status-Analyzed")
+        self.assertEqual(p.option("Next step", "Triage"), "X-Next step-Triage")
         self.assertEqual(p.types["Task"], "T-o-Task")
         self.assertEqual(p.product("a"), "P")
 
@@ -146,10 +149,16 @@ class Discover(unittest.TestCase):
                 self.discover(board("X", drop_field=name))
 
     def test_missing_required_option(self):
-        for field, option in (("Status", "Reject proposed"), ("Next step", "Done"), ("Next step", "Debug"),
-                              ("Priority", "P2 next")):
+        for field, option in (("Status", "Analyzed"), ("Status", "Planned"), ("Next step", "Triage"),
+                              ("Next step", "Done"), ("Next step", "Debug"), ("Priority", "P2 next")):
             with self.subTest(option=option), self.assertRaises(t.ConfigError):
                 self.discover(board("X", drop_option=(field, option)))
+
+    def test_the_old_options_are_neither_required_nor_refused(self):
+        """69-R1 and the transition: a board without the old options runs, and one that still has them runs too."""
+        old = {"Status": ("Needs decision", "Reject proposed"), "Next step": ("Decide",)}
+        self.assertEqual(self.discover(board("X")).id, "X-PROJECT")
+        self.assertEqual(self.discover(board("X", extra=old)).id, "X-PROJECT")
 
     def test_missing_issue_type(self):
         with self.assertRaises(t.ConfigError):
@@ -258,8 +267,8 @@ class Labels(unittest.TestCase):
     def tearDown(self):
         t.use_projects([])
 
-    def plan(self, labels, add=(), remove=(), next_step="Brainstorm", status="Backlog", pending=False):
-        issue = {"repo": "a", "labels": list(labels), "status": status}
+    def plan(self, labels, add=(), remove=(), next_step="Brainstorm", flag=False, pending=False):
+        issue = {"repo": "a", "labels": list(labels), "status": "Backlog", "flag": flag}
         return t.plan_labels(issue, {"labels_add": list(add), "labels_remove": list(remove), "next_step": next_step},
                              decision_pending=pending)
 
@@ -268,19 +277,19 @@ class Labels(unittest.TestCase):
 
     def test_never_agent_alone_when_a_human_is_needed(self):
         gfi = ["good first issue"]
-        for labels, add, kw in (([], gfi, {"next_step": "Decide"}), ([], gfi, {"next_step": "Ideate"}),
+        for labels, add, kw in (([], gfi, {"next_step": "Ideate"}),
                                 ([], gfi, {"next_step": "Reject"}),
                                 ([], gfi + ["needs-brick"], {}),
                                 (["needs-prototype"], gfi, {}), (["needs-bakeoff"], gfi, {}),
                                 (["help wanted"], gfi, {}),
-                                ([], gfi, {"status": "Needs decision"}), ([], gfi, {"status": "Reject proposed"}),
-                                ([], gfi, {"pending": True})):
+                                ([], gfi, {"flag": True}), ([], gfi, {"pending": True})):
             with self.subTest(labels=labels, add=add, kw=kw):
                 self.assertNotIn("good first issue", self.plan(labels, add, **kw)[0])
 
     def test_agent_alone_removed_when_it_no_longer_holds(self):
         self.assertEqual(self.plan(["good first issue"], ["needs-brick"]), (["needs-brick"], ["good first issue"]))
-        self.assertEqual(self.plan(["good first issue"], next_step="Decide"), ([], ["good first issue"]))
+        self.assertEqual(self.plan(["good first issue"], next_step="Ideate"), ([], ["good first issue"]))
+        self.assertEqual(self.plan(["good first issue"], flag=True), ([], ["good first issue"]))
 
     def test_idea_and_defaults_are_left_alone(self):
         self.assertEqual(self.plan(["idea", "bug"], ["idea", "wontfix"], ["idea", "bug"]), ([], []))
@@ -325,7 +334,7 @@ class Labels(unittest.TestCase):
         issue = {"repo": "a", "key": "a#1", "number": 1, "labels": [], "status": "Backlog", "item": "I",
                  "product": "x", "type": "Feature", "related": set(), "related_complete": True, "trusted": False,
                  "author_trusted": False, "estimate": None, "priority": None, "title": "t", "author": "x",
-                 "body": "", "comments": []}
+                 "body": "", "comments": [], "flag": False}
         t.proj("a").priorities = dict(zip(t.PRIORITIES, PRIORITY))      # as discovery reads the board
         with mock.patch.object(t, "repo_labels", lambda repo: {"good first issue", "security"}), \
                 mock.patch.object(t, "find_comment", lambda issue, mark: None):
@@ -337,8 +346,7 @@ class Labels(unittest.TestCase):
 
     def test_contradictions(self):
         self.assertEqual(t.label_contradictions(["bug", "question"], "Feature", "Brainstorm"),
-                         ["label bug, but the issue type is Feature",
-                          "label question, but the next step is Brainstorm, not Decide"])
+                         ["label bug, but the issue type is Feature"])
         self.assertEqual(t.label_contradictions(["enhancement", "duplicate"], "Bug", "Debug"),
                          ["label enhancement, but the issue type is Bug",
                           "label duplicate, but the next step is Debug, not Reject"])
@@ -362,11 +370,11 @@ class TwoProjects(unittest.TestCase):
     def test_set_field_uses_the_issue_project(self):
         calls = []
         with mock.patch.object(t, "gh", lambda *a, **k: calls.append(a)):
-            t.set_field({"repo": "c", "item": "I"}, "Next step", option="Decide")
+            t.set_field({"repo": "c", "item": "I"}, "Next step", option="Triage")
             t.set_field({"repo": "a", "item": "J"}, "Estimate", number=90)
         self.assertEqual(calls[0], ("project", "item-edit", "--project-id", "TWO-PROJECT", "--id", "I",
                                     "--field-id", "TWO-F-Next step", "--single-select-option-id",
-                                    "TWO-Next step-Decide"))
+                                    "TWO-Next step-Triage"))
         self.assertEqual(calls[1], ("project", "item-edit", "--project-id", "ONE-PROJECT", "--id", "J",
                                     "--field-id", "ONE-F-Estimate", "--number", "90"))
 
@@ -388,7 +396,7 @@ class TwoProjects(unittest.TestCase):
         self.assertIn("hw", t.proj("a").labels("a"))
         self.assertNotIn("hw", t.proj("b").labels("b"))
         self.assertIn("security", t.proj("c").labels("c"))
-        issue = {"repo": "b", "labels": [], "status": "Backlog"}
+        issue = {"repo": "b", "labels": [], "status": "Backlog", "flag": False}
         add, _ = t.plan_labels(issue, {"labels_add": ["hw", "security", "idea", "bug"], "labels_remove": [],
                                        "next_step": "Brainstorm"})
         self.assertEqual(add, ["security"])     # hw belongs to repo a; idea is gone; defaults are not ours
@@ -478,22 +486,36 @@ def node(subs=(), estimate=None, status=None, open_=True, reason=None, priority=
 class UmbrellaPlan(unittest.TestCase):
     def test_sum_and_least_advanced_status(self):
         index = {"u": node(["a", "b", "c"], status="Backlog"),
-                 "a": node(estimate=30, status="Ready"),
-                 "b": node(estimate=60, status="In progress"),
+                 "a": node(estimate=30, status="Analyzed"),
+                 "b": node(estimate=60, status="Planned"),
                  "c": node(estimate=90, open_=False, reason="NOT_PLANNED")}
-        self.assertEqual(t.umbrella_plan(index)["u"], (90, 2, 0, "Ready", None))
+        self.assertEqual(t.umbrella_plan(index)["u"], (90, 2, 0, "Analyzed", None))
+
+    def test_backlog_and_planned_children_make_a_backlog_umbrella(self):
+        index = {"u": node(["a", "b"], status="Planned"), "a": node(estimate=30, status="Backlog"),
+                 "b": node(estimate=60, status="Planned")}
+        self.assertEqual(t.umbrella_plan(index)["u"][3], "Backlog")
 
     def test_recursive_and_missing_estimates(self):
-        index = {"u": node(["v", "x"]), "v": node(["a", "b"]), "a": node(estimate=10, status="Ready"),
-                 "b": node(status="Needs decision"), "x": node(estimate=5, status="Done", open_=False,
-                                                                  reason="COMPLETED")}
+        index = {"u": node(["v", "x"]), "v": node(["a", "b"]), "a": node(estimate=10, status="Planned"),
+                 "b": node(status="Analyzed"), "x": node(estimate=5, status="Done", open_=False, reason="COMPLETED")}
         plan = t.umbrella_plan(index)
-        self.assertEqual(plan["v"], (10, 2, 1, "Needs decision", None))
-        self.assertEqual(plan["u"], (15, 2, 1, "Needs decision", None))
+        self.assertEqual(plan["v"], (10, 2, 1, "Analyzed", None))
+        self.assertEqual(plan["u"], (15, 2, 1, "Analyzed", None))
 
-    def test_all_done_stays_in_progress_until_the_final_check(self):
-        index = {"u": node(["a"], status="In progress"), "a": node(estimate=10, open_=False, reason="COMPLETED")}
-        self.assertEqual(t.umbrella_plan(index)["u"][3], "In progress")
+    def test_all_done_stays_planned_until_the_final_check(self):
+        for status in ("Backlog", "Planned"):
+            with self.subTest(status=status):
+                index = {"u": node(["a"], status=status), "a": node(estimate=10, open_=False, reason="COMPLETED")}
+                self.assertEqual(t.umbrella_plan(index)["u"][3], "Planned")
+
+    def test_a_leaf_in_an_old_status_ranks_as_backlog(self):
+        """The transition: a leaf still in Needs decision or Reject proposed counts as Backlog for its umbrella."""
+        for old in ("Needs decision", "Reject proposed"):
+            with self.subTest(old=old):
+                index = {"u": node(["a", "b"], status="Planned"), "a": node(estimate=10, status=old),
+                         "b": node(estimate=5, status="Analyzed")}
+                self.assertEqual(t.umbrella_plan(index)["u"][3], "Backlog")
 
     def test_cycle_and_unknown_children_count_as_missing(self):
         index = {"u": node(["v", "zzz"]), "v": node(["u"])}

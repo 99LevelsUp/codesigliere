@@ -43,10 +43,10 @@ tools/deploy.sh          # copies the skill, the cron script and the configurati
 ```
 
 `product` and `labels` are optional; repository names must be unique across the file. The script
-looks up the project's fields by name at every run. Required: Status (Backlog, Needs decision,
-Reject proposed, Ready, In progress, Done), Estimate (number) and Next step (Ideate, Brainstorm,
-Decide, Debug, Reject, Done), and the owner's issue types Bug, Feature and Task. A project missing
-any of them is skipped with one notice; the others keep running.
+looks up the project's fields by name at every run. Required: Status (Backlog, Analyzed, Planned,
+Done), Estimate (number) and Next step (Ideate, Brainstorm, Debug, Reject, Triage, Done), and the
+owner's issue types Bug, Feature and Task. A project missing any of them is skipped with one notice;
+the others keep running.
 
 Agents: read `AGENTS.md` first.
 
