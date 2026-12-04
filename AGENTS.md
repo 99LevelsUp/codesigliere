@@ -42,8 +42,9 @@ This repository is the source of truth. Hermes runs live copies:
 Work on this repository follows the skill it contains: `skills/roadmap-issue-flow/SKILL.md` and
 `references/flow.md`. In short:
 
-- Roadmap: GitHub project "Hermes flow" (user project of 99LevelsUp), the same fields as the EVƎ
-  roadmap (Status, Priority, Product, Estimate, Next step, Milestone).
+- Roadmap: GitHub project "Codesigliere roadmap" (user project #4 of 99LevelsUp; "Hermes flow" is
+  only its Product option), the same fields as the EVƎ roadmap (Status, Priority, Product,
+  Estimate, Next step, Milestone) plus the issue fields Bundle and Question.
 - One problem = one issue (`## What`, `## Why`, `Source:`), kind of work by issue type only
   (Bug / Feature / Task); the project Status shows the phase (whether it passed the gate before
   Analyzed), and the issue field `Question` (the flag) whether it waits for the owner.

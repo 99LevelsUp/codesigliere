@@ -8,14 +8,22 @@ his main interface to codesigliere ("the don and his consigliere").
 
 ## Which issues wait for the owner
 An issue is waiting when it is an open leaf (no open sub-issues, re-checked
-just before sending) with the flag set, in any phase, and its newest step
+just before sending) that waits per `flow_contract.is_waiting` (the flag set,
+or, in a repository without the field `Question`, triage's own question with
+the "not set" Flag row in its triage record), in any phase, and its newest step
 record (by decision stamp, `flow_contract.newest_step_record`) has a
 `## Decision` that is not settled yet (`flow_contract.settlement`: answers
 naming the current stamp, the owner's own comment after it, or the flag cleared
-by hand; SKILL.md, Park and resume). Umbrellas are never flagged. Triage's own
-Reject and outside-idea questions are script-built `## Decision` blocks in its
-record like any other. Flagged issues without a parsable `## Decision` are not
-turned into invented questions; count them and name them to the owner instead.
+by hand; SKILL.md, Park and resume). `flow_contract.question_state` gives the
+answer in one call: `WAITING` is asked. Umbrellas are never flagged. Triage's
+own Reject and outside-idea questions are script-built `## Decision` blocks in
+its record like any other, but are shown word for word (Producing a question).
+An issue whose triage question was answered "close as not planned" keeps its
+flag until it is closed (owner's answer 1A of 04.12.2026, #70):
+`question_state` returns `AWAITING_CLOSE` ("answered, waiting to be closed");
+it is never asked again and the summary counts it separately. Flagged issues
+without a parsable `## Decision` are not turned into invented questions; count
+them and name them to the owner instead.
 
 ## One question = one message
 Layout the owner approved after several rounds on his phone:
@@ -85,14 +93,27 @@ localised like the rest of the message.
   escapes it and renders the template. Never let the model emit HTML. The
   context avoids internal ids (R12, OQ3, file:line); it says the thing in
   plain words.
+- Triage's own questions (a `Kind: reject` or `Kind: outside-idea` line) never
+  go through the wording model: their answers close an issue or approve an
+  outside idea, and the triage record next to them holds model text derived
+  from outside issues, which could make the model put "close" on the approving
+  letter. Show the question and the option titles word for word from the
+  parsed block (`flow_contract.reject_block` / `outside_idea_block`, which hold
+  no outside text), map the buttons by letter, and give as context only the
+  issue number and its title, escaped (doc review of #70, F4).
 - Option order: the wording model reorders options (it tends to put the
   recommended one first), so button numbers stop matching the document's
   (a)/(b)/(c). Require the document's letter per option, have the script sort
   by it and map buttons by letter; record answers by the document's letter
   ("button 2 = option (a)"), never by the position he tapped.
-- Recording answers: one relayed comment per series on the issue, PATCHed as
-  each answer arrives (one line per question: the option's meaning plus his
-  words when he added any). A button press is invisible until the plugin
+- Recording answers: one relayed comment per series on the issue, in the
+  contract's skeleton (`flow_contract.render_relayed`: the step record's link
+  and decision stamp, per answer the question number, option letter and title,
+  channel, date, the allow-listed sender id and his meaning; SKILL.md, Park and
+  resume), PATCHed as each answer of the same series arrives; a new series gets
+  a new comment, and an earlier series' comment is never edited. Without the
+  skeleton the answer counts only as his own comment and approves no outside
+  idea. A button press is invisible until the plugin
   exists, so when testing by hand the owner tells the session what he pressed.
 - Offer only gestures the user finds without effort: 👍 on a question = accept
   the recommended option (a shortcut; buttons stay the main way). No other
@@ -112,8 +133,10 @@ One line and one button `🔁 Zeptej se znovu`; no list of issues and no
 per-issue buttons (they do not scale to hundreds of issues, 4096-character
 limit). The button re-asks pending questions one at a time, most important
 first (Priority, then oldest); one issue's questions on a text request ("ask
-me about #39"). Count only issues really waiting (flagged, see Which issues
-wait for the owner). Counts come from
+me about #39"). Count only issues really waiting (`WAITING`, see Which issues
+wait for the owner); issues answered and waiting to be closed
+(`AWAITING_CLOSE`) get a count of their own in the same line, so they do not
+disappear while their flag stays set. Counts come from
 GitHub and a record of sent questions (issue, fingerprint, message id,
 state), never from chat history: a user clearing the chat sends the bot no
 update, so the questioner cannot know, which is accepted: it does not restore
@@ -135,8 +158,9 @@ message map by `reply_to_message`. Other free text: a cheap model (haiku)
 sorts it (answer / follow-up: reword, explain, dig deeper -> stronger model /
 new issue -> file in Backlog / general chat / unclear -> ask back). An answer
 is recorded on the issue only as a relayed answer (SKILL.md, What counts as
-the owner's decision): his text verbatim, channel, date, and a sender id
-checked against the allow-list. Who besides the owner may decide is still
+the owner's decision) in the skeleton of `flow_contract.render_relayed`: his
+meaning (quoted when short; the owner values the meaning over exact quotes),
+channel, date, and a sender id checked against the allow-list. Who besides the owner may decide is still
 open on #70. The Hermes
 gateway is the only allowed poller of the bot's updates, so this sorting must
 sit in the gateway path (hook/plugin), not in a second program.
@@ -161,8 +185,8 @@ sit in the gateway path (hook/plugin), not in a second program.
 - The owner's replies and chats with the bot land in a separate gateway
   session: find it with `session_search` (no args lists recent sessions,
   source `telegram`) and read it before acting; that session may already have
-  written to the issue (check that what it wrote is a verbatim relayed answer,
-  not a paraphrase).
+  written to the issue (check that what it wrote is a relayed answer in the
+  skeleton that keeps his meaning, not the agent's own conclusion).
 - Bot setup is the owner's: he creates the bot in @BotFather (username must be
   free, start with a letter (no leading digit) and end in `bot`; short generic
   names are taken and reported as "invalid"; pre-check candidates by fetching
