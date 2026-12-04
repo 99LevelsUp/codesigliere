@@ -584,6 +584,25 @@ class TakeCheck(unittest.TestCase):
             with self.subTest(date=date, digest=digest), self.assertRaises(ValueError):
                 fc.approval_line(date, LINK, digest)
 
+    def test_triage_s_open_question_with_the_not_set_row_counts_as_flagged(self):
+        """Where the repository had no field Question, triage's open question waits with the "not set" Flag row: the
+        step skips it like a flagged issue; a row-like line outside the Decisions table is model text and counts for
+        nothing."""
+        row = "| Flag | not set: issue field Question missing in a | the question waits for the owner |"
+        block = fc.render_decision(fc.reject_block(), T0)
+        waiting = t.render_full({"trusted": True}, harness.full_result(next_step="Reject"), [], ["x"], [], "",
+                                flag_row=row) + "\n\n" + block
+        plain = t.render_full({"trusted": True}, harness.full_result(next_step="Reject"), [], ["x"], [], "")
+        leaf = {"flag": False, "subs_total": 0}
+        self.assertEqual(fc.take_check(leaf, waiting, self.TITLE, self.BODY), "flagged")
+        self.assertTrue(fc.is_waiting(leaf, waiting))
+        self.assertFalse(fc.is_waiting({"flag": False, "subs_total": 2}, waiting))
+        for name, body in (("no question", waiting[:-len(block) - 2]), ("the row outside the table",
+                                                                        f"{plain}\n\n{row}\n\n{block}")):
+            with self.subTest(name=name):
+                self.assertEqual(fc.take_check(leaf, body, self.TITLE, self.BODY), "ok")
+                self.assertFalse(fc.is_waiting(leaf, body))
+
     def test_waiting_means_flagged_and_not_an_umbrella(self):
         self.assertTrue(fc.is_waiting({"flag": True, "subs_total": 0}))
         for item in ({"flag": True, "subs_total": 3}, {"flag": False, "subs_total": 0}, {"flag": None, "subs_total": 0}):
@@ -732,7 +751,8 @@ class Loading(unittest.TestCase):
 
     def test_the_owner_predicate_has_one_definition(self):
         for name in ("owner_comment", "login", "is_duplicate_marking", "MARK_PREFIX", "RELAYED_MARK",
-                     "TRUSTED_AUTHORS", "DUPLICATE_MARKING", "DUPLICATE_MARKING_RE"):
+                     "TRUSTED_AUTHORS", "DUPLICATE_MARKING", "DUPLICATE_MARKING_RE", "flag_row", "FLAG_ROW_RE",
+                     "FLAG_WAITING", "DECISIONS_RE"):
             with self.subTest(name=name):
                 self.assertIs(getattr(t, name), getattr(fc, name))
 

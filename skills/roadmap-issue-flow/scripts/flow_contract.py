@@ -492,9 +492,36 @@ def settlement(decision, answers, own_comments, flag, park_complete):
     return Settlement(UNPARSABLE if not valid else OPEN, letters, None)
 
 
-def is_waiting(item):
-    """Whether an issue waits for the owner: the flag is set and it is not an umbrella (umbrellas are never flagged)."""
-    return item.get("flag") is True and not item.get("subs_total")
+# a triage record's Decisions table and its Flag row: triage's own question waits with the flag it set, or, where the
+# repository had no field Question, with the "not set" row, and that open question counts as waiting like a flagged one
+DECISIONS_RE = re.compile(r"(?:(?<=\n\n)|\A)### Decisions of this triage\n\n((?:\|[^\n]*\n)+)")
+FLAG_WAITING = "Waiting (set by triage)"
+FLAG_NOT_SET = "not set: issue field Question missing in "
+FLAG_ROW_RE = re.compile(r"^\| Flag \| (Waiting \(set by triage\)|not set: issue field Question missing in \S+) \| "
+                         r"(.*) \|$", re.M)
+
+
+def flag_row(body):
+    """The Flag row of a triage record's Decisions table, or None: a row-like line elsewhere is model text, so it can
+    never say "not set" and hide a flag cleared by hand."""
+    m = DECISIONS_RE.search(body or "")
+    return m and FLAG_ROW_RE.search(body, m.start(1), m.end(1))
+
+
+def unflagged_question(record_body):
+    """Whether a triage record holds triage's own question with the "not set" Flag row: the issue waits for the owner
+    with an empty flag, until triage settles the question."""
+    body = _text(record_body)
+    row = flag_row(body)
+    questions, errors = parse_decision(body)
+    return bool(row and row[1].startswith(FLAG_NOT_SET) and questions and not errors and len(questions) == 1
+                and questions[0]["kind"] in KINDS)
+
+
+def is_waiting(item, record_body=None):
+    """Whether an issue waits for the owner: the flag is set, or its newest triage record (record_body) holds triage's
+    own question with the "not set" Flag row; and it is not an umbrella (umbrellas are never flagged)."""
+    return (item.get("flag") is True or unflagged_question(record_body)) and not item.get("subs_total")
 
 
 def text_digest(title, body):
@@ -600,9 +627,10 @@ def not_approved_again_holds(record_body, title, body):
 
 def take_check(item, record_body, title, body):
     """What a step checks just before it takes an issue (66-R7), on the freshly loaded issue and its newest triage
-    record: "ok", or why not: "flagged", "umbrella" (it has sub-issues) or "approval-stale" (an approved outside idea
-    whose title or body changed: the step does not start and sets Next step Triage, so triage asks again)."""
-    if item.get("flag"):
+    record: "ok", or why not: "flagged" (the flag, or triage's own question with the "not set" Flag row), "umbrella"
+    (it has sub-issues) or "approval-stale" (an approved outside idea whose title or body changed: the step does not
+    start and sets Next step Triage, so triage asks again)."""
+    if item.get("flag") or unflagged_question(record_body):
         return "flagged"
     if item.get("subs_total"):
         return "umbrella"

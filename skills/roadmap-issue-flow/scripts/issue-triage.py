@@ -2503,9 +2503,7 @@ def dup_block(check, key):
 # next round finishes); guards keep a question the owner settled from being asked again
 PARK_STEPS = {"reject": "Reject", "outside-idea": RETRIAGE}
 PARK_BLOCKS = {"reject": flow_contract.reject_block, "outside-idea": flow_contract.outside_idea_block}
-FLAG_WAITING = "Waiting (set by triage)"
-FLAG_ROW_RE = re.compile(r"^\| Flag \| (Waiting \(set by triage\)|not set: issue field Question missing in \S+) \| "
-                         r"(.*) \|$", re.M)
+FLAG_WAITING, FLAG_ROW_RE, flag_row = flow_contract.FLAG_WAITING, flow_contract.FLAG_ROW_RE, flow_contract.flag_row
 FLAG_WHY = "the question at the end of this record waits for the owner"
 # the digest of the title and body the question was asked about, in the Flag row: an answer counts as a kept decision
 # only for that text (an outside author may edit the body before triage reads the answer)
@@ -2535,13 +2533,6 @@ Outcome = namedtuple("Outcome", "kept step reason question row note flag what")
 
 def utc_now():
     return datetime.now(timezone.utc)
-
-
-def flag_row(body):
-    """The Flag row of a record's Decisions table, or None: a row-like line elsewhere is model text (S3), so it can never
-    say "not set" and hide a flag cleared by hand."""
-    m = DECISIONS_RE.search(body or "")
-    return m and FLAG_ROW_RE.search(body, m.start(1), m.end(1))
 
 
 def owner_record(issue):
@@ -2579,7 +2570,7 @@ def park_view(issue, run):
     kind = questions[0].get("kind") if questions and len(questions) == 1 and not errors else None
     kind = kind if kind in PARK_STEPS else None
     row = flag_row(body)
-    not_set = bool(row) and row[1].startswith("not set")
+    not_set = bool(row) and row[1].startswith(flow_contract.FLAG_NOT_SET)
     asked = row and ASKED_RE.search(row[2])
     settled = None
     # Next step is written last, so a park is complete when the board's Next step is the record's and no write of it is
@@ -2653,7 +2644,7 @@ def park_flag_row(issue, again=""):
     title and body it asks about (an answer counts only for that text) and again, the note of the owner's comment that
     settled the earlier question."""
     repo = issue["repo"]
-    state = FLAG_WAITING if proj(issue).question(repo) else f"not set: issue field Question missing in {repo}"
+    state = FLAG_WAITING if proj(issue).question(repo) else flow_contract.FLAG_NOT_SET + repo
     return flag_row_text(state, f"{FLAG_WHY} (asked about the title and body with digest "
                                 f"{flow_contract.text_digest(issue['title'], issue['body'])}){again}")
 
@@ -3343,7 +3334,7 @@ def apply_relations(issue, r, cands, run, rec):
     return changes
 
 
-DECISIONS_RE = re.compile(SECTION_START + r"### Decisions of this triage\n\n((?:\|[^\n]*\n)+)")
+DECISIONS_RE = flow_contract.DECISIONS_RE
 
 
 def record_with_priority(body, rows):
