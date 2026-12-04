@@ -2808,14 +2808,19 @@ def observe_parks(run):
     """Each round, before the selection, the questions triage asked are settled from GitHub evidence only, without the
     model: the issues whose stamp or flag moved since the round that remembered them, and those not remembered yet in
     Next step Reject or Triage. A park still pending, or a failed read or write, waits for the next round: the issue is
-    then left out of this round's selection and change detection."""
+    then left out of this round's selection and change detection. A question answered "close as not planned" is
+    remembered in awaiting_close for report_awaiting_close (a state without that entry looks at every flagged issue in
+    Next step Reject or Triage once)."""
     known = run.state["priority"]["issues"]
+    scan = run.state["awaiting_close"] is None
+    awaiting = run.state["awaiting_close"] = run.state["awaiting_close"] or {}
     for key, s in list(run.index.items()):
         entry = known.get(key, {})
         if not (s["open"] and not s["subs_total"] and s["repo"] in REPO_PROJECT):
             continue
-        if ("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"]) or (
-                "print" not in entry and s["next_step"] not in ("Reject", RETRIAGE)):
+        rescan = scan and s["flag"] and s["next_step"] in ("Reject", RETRIAGE)
+        if not rescan and (("print" in entry and entry["seen"] == s["seen"] and entry.get("flag", s["flag"]) == s["flag"])
+                           or ("print" not in entry and s["next_step"] not in ("Reject", RETRIAGE))):
             continue
         if time.time() > DEADLINE - MODEL_TIMEOUT_S:
             break
@@ -2828,11 +2833,37 @@ def observe_parks(run):
             o = settle(issue, view, run)
             if o:
                 write_settlement(issue, view, o, run)
+            if not o and awaits_close(issue, view):
+                awaiting[key] = view.kind
+            else:
+                awaiting.pop(key, None)
         except Outage:
             raise
         except RuntimeError as e:
             log(f"{key}: settling triage's own question failed: {e}")
             run.unsettled.add(key)
+
+
+def awaits_close(issue, view):
+    """Whether triage's own question in the owner's newest triage record, still his newest step record, was answered
+    "close as not planned" (flow_contract.awaits_close): the flag stays until the issue is closed."""
+    return bool(view.kind and view.complete and flow_contract.awaits_close(flow_contract.parse_decision(view.body),
+                                                                          view.settled)
+                and flow_contract.newest_step_record(issue["comments"], proj(issue).owner) is view.record)
+
+
+def report_awaiting_close(run):
+    """The chat line of every open issue whose triage question was answered "close as not planned", each round until
+    it is closed (owner's answer 1A of 04.12.2026, #70); an issue closed or gone from the index is forgotten."""
+    awaiting = run.state["awaiting_close"]
+    for key in sorted(awaiting):
+        s = run.index.get(key)
+        if not (s and s["open"]):
+            awaiting.pop(key)
+            continue
+        what = "the Reject" if awaiting[key] == "reject" else "the idea from an outside author"
+        run.report.append(f"{key} [triage] {plain(s['title'])}: {flow_contract.AWAITING_CLOSE} (the owner chose to "
+                          f"close {what} as not planned)")
 
 
 def open_question(issue, run):
@@ -4018,6 +4049,10 @@ def load_state():
                 and (v.get("before") is None or isinstance(v.get("before"), str)))
     state["park_pending"] = {k: v for k, v in _items(state.get("park_pending")) if pending_ok(v)}
     state["parks_unflagged"] = {k: v for k, v in _items(state.get("parks_unflagged")) if v in PARK_STEPS}
+    # triage's own questions answered "close as not planned": the chat line every round until the issue is closed
+    # (owner's answer 1A of 04.12.2026, #70); None (a state from before it) makes observe_parks look at them all once
+    state["awaiting_close"] = ({k: v for k, v in _items(state["awaiting_close"]) if v in PARK_STEPS}
+                               if isinstance(state.get("awaiting_close"), dict) else None)
     # the issues whose duplicate check completed, with when: the backfill skips them (39-R18)
     state["dup_checked"] = {k: v for k, v in _items(state.get("dup_checked")) if isinstance(v, str)}
     # the judge calls of the issues whose last check found no room for them (judge_calls), so the backfill does not
@@ -4281,6 +4316,7 @@ def main():
             run_umbrellas(run)
             run.save()
             observe_parks(run)         # the owner's answers to triage's own questions, before change detection
+            report_awaiting_close(run)
             detect_changes(run, milestones)
             finish_flags(run)          # flags an earlier round left half written (F2), before the observation pass
             finish_parks(run)          # triage's own questions an earlier round left half written

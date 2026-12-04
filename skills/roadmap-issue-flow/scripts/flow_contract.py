@@ -524,6 +524,36 @@ def is_waiting(item, record_body=None):
     return (item.get("flag") is True or unflagged_question(record_body)) and not item.get("subs_total")
 
 
+# what a question asks of whoever lists the owner's questions (the questioner's summary, triage's chat line): it waits
+# for him, it was answered "close as not planned" and waits to be closed (the flag stays until the issue is closed,
+# owner's answer 1A of 04.12.2026, #70), or it is settled
+WAITING, AWAITING_CLOSE, SETTLED = "waiting", "answered, waiting to be closed", "answered"
+CLOSE_LETTERS = {"reject": REJECT_CLOSE, "outside-idea": OUTSIDE_CLOSE}
+
+
+def awaits_close(decision, settled):
+    """Whether a decision ((questions, errors) of parse_decision) is triage's own question (a Reject or an outside
+    idea) whose settlement is the answer "close as not planned": the issue keeps its flag until it is closed."""
+    questions, errors = decision
+    return bool(questions and not errors and len(questions) == 1 and questions[0]["kind"] in CLOSE_LETTERS
+                and settled and settled.state == ANSWERED
+                and settled.letters.get(1) == CLOSE_LETTERS[questions[0]["kind"]])
+
+
+def question_state(item, record_body, decision, settled):
+    """How an issue's newest question stands: AWAITING_CLOSE (awaits_close), SETTLED (answered, by a relayed series,
+    his own comment or the flag cleared by hand), WAITING (is_waiting and not settled), or None (nothing waits, or an
+    umbrella). record_body is the newest triage record's body; decision and settled (a Settlement or None) belong to
+    the newest step record."""
+    if item.get("subs_total"):
+        return None
+    if settled is not None and awaits_close(decision, settled):
+        return AWAITING_CLOSE
+    if settled is not None and settled.state in (ANSWERED, OWN_COMMENT, HAND_CLEARED):
+        return SETTLED
+    return WAITING if is_waiting(item, record_body) else None
+
+
 def text_digest(title, body):
     """The digest of an issue's title and body that kept decisions carry (triage writes it, steps check it)."""
     def norm(text):

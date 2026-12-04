@@ -6,6 +6,7 @@ approved idea's text (69-R5, 69-R6, 69-R8, 69-R3, 66-R1, 66-R2).
 
 Standard library only: python3 -m unittest discover -s tests
 """
+import json
 import os
 import re
 import unittest
@@ -632,14 +633,46 @@ class RejectSettled(SettleTest):
                     self.assertEqual(fc.kept_lines(self.record()), [])
 
     def test_a_confirmed_reject_or_a_closed_idea_waits_for_the_session(self):
-        """75-R1 in PR1: a session closes on the owner's word; triage writes nothing."""
+        """75-R1 in PR1: a session closes on the owner's word; triage writes nothing but keeps the flag and says
+        every round that the issue is answered and waits to be closed (owner's answer 1A of 04.12.2026, #70)."""
+        line = f"a#1 [triage] {TITLE}: {fc.AWAITING_CLOSE}"
         for park, letter in (("reject", fc.REJECT_CLOSE), ("idea", fc.OUTSIDE_CLOSE)):
             with self.subTest(park=park):
                 self.setUp()
                 self.reject_park() if park == "reject" else self.idea_park()
+                self.assertNotIn(line, harness.run_round(self.gh, self.model).report)     # waits for the owner
                 self.relay(letter)
-                self.assertEqual(self.mine(self.settle()), [])
+                r = self.settle()
+                self.assertEqual(self.mine(r), [])
                 self.assertIs(self.gh.issue("a#1")["flag"], True)
+                self.assertIn(line, r.report)
+                for _ in range(2):                                   # every round, also with nothing new
+                    r = harness.run_round(self.gh, self.model)
+                    self.assertIn(line, r.report)
+                    self.assertEqual([w for w in self.mine(r) if w[0] in ("flag", "field", "comment~")], [])
+                self.gh.issues["a#1"].update(state="CLOSED", reason="NOT_PLANNED", updated_at=self.gh._tick())
+                self.assertNotIn(fc.AWAITING_CLOSE, harness.run_round(self.gh, self.model).report)
+                self.assertEqual(harness.run_round(self.gh, self.model).state["awaiting_close"], {})
+
+    def test_a_declined_or_unanswered_reject_is_not_reported_as_waiting_to_be_closed(self):
+        self.reject_park()
+        self.assertNotIn(fc.AWAITING_CLOSE, harness.run_round(self.gh, self.model).report)
+        self.relay(fc.REJECT_DECLINE)
+        self.assertNotIn(fc.AWAITING_CLOSE, self.settle().report)
+
+    def test_a_close_answered_before_the_deploy_is_found_once(self):
+        """A state.json from before the change has no awaiting_close: the first round looks at every flagged issue in
+        Next step Reject or Triage once, also those its change detection already knows."""
+        self.reject_park()
+        harness.run_round(self.gh, self.model)
+        self.relay(fc.REJECT_CLOSE)
+        harness.run_round(self.gh, self.model)
+        with open(t.STATE) as f:
+            state = json.load(f)
+        del state["awaiting_close"]
+        with open(t.STATE, "w") as f:
+            json.dump(state, f)
+        self.assertIn(f"a#1 [triage] {TITLE}: {fc.AWAITING_CLOSE}", harness.run_round(self.gh, self.model).report)
 
     def test_a_hand_clear_while_the_park_is_pending_is_no_decline(self):
         """Next step is written last: a park whose flag write failed is not complete, so its empty flag is no
